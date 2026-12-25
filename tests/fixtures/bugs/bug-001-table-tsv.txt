@@ -1,0 +1,4 @@
+Metric	Expression	Notes
+Norm	$|x| + |y|$	"Line 1
+Line ""2"""
+Fallback	a | b	"contains	tab? no, pipe"

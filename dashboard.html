@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title data-i18n="dash.title">Guuga 设置与笔记</title>
+  <link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <img src="icons/icon48.png" alt="Guuga">
+      <h1 data-i18n="dash.brand">Guuga</h1>
+    </div>
+    <div class="topbar-search">
+      <svg class="search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+      </svg>
+      <input type="text" id="search-notes" placeholder="搜索笔记标题、正文或网址" aria-label="搜索笔记" data-i18n-placeholder="dash.searchPlaceholder" data-i18n-aria="dash.searchAria">
+      <button type="button" id="search-clear" class="search-clear hidden" aria-label="清空搜索" data-i18n-aria="dash.searchClearAria">×</button>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" id="lang-toggle-btn" class="lang-toggle-btn" title="切换界面语言" aria-label="切换界面语言" data-i18n-title="dash.langSwitchTitle" data-i18n-aria="dash.langSwitchAria">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="2" y1="12" x2="22" y2="12"/>
+          <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+        </svg>
+        <span id="lang-toggle-label">中</span>
+      </button>
+      <span class="topbar-actions-sep" aria-hidden="true"></span>
+      <button type="button" id="export-btn" class="icon-action-btn" title="导出备份（ZIP / JSON）" aria-label="导出备份" data-i18n-title="dash.exportTitle" data-i18n-aria="dash.exportAria">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="17 8 12 3 7 8"/>
+          <line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+      </button>
+      <button type="button" id="import-trigger" class="icon-action-btn" title="导入备份（ZIP / JSON）" aria-label="导入备份" data-i18n-title="dash.importTitle" data-i18n-aria="dash.importAria">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="7 10 12 15 17 10"/>
+          <line x1="12" y1="15" x2="12" y2="3"/>
+        </svg>
+      </button>
+      <input type="file" id="import-file" accept=".zip,.json,application/zip,application/json" style="display:none">
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <nav aria-label="设置导航" data-i18n-aria="dash.navAria">
+        <button type="button" class="nav-btn active" data-tab="all-notes">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <span data-i18n="dash.navAllNotes">全部笔记</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="obsidian">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span data-i18n="dash.navObsidian">Obsidian 笔记库</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="url-rules">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
+          <span data-i18n="dash.navUrlRules">URL 排除规则</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+          <span data-i18n="dash.navSettings">快捷键与设置</span>
+        </button>
+      </nav>
+    </aside>
+
+    <main class="content">
+      <section id="all-notes" class="tab-content active">
+        <div class="group-header">
+          <h2 class="group-title" data-i18n="dash.allNotesTitle">全部笔记</h2>
+          <span id="notes-count" class="group-count"></span>
+        </div>
+        <div id="notes-grid" class="notes-grid"></div>
+      </section>
+
+      <section id="obsidian" class="tab-content">
+        <h2 class="group-title" data-i18n="dash.obsidianTitle">Obsidian 文件夹存储</h2>
+        <div class="settings-card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title-row">
+                <div class="setting-title" data-i18n="dash.obDirTitle">本地笔记库目录</div>
+                <span id="ob-folder-name" class="folder-badge" data-i18n="dash.obFolderNone">尚未选择文件夹</span>
+              </div>
+              <div class="setting-desc" data-i18n-html="dash.obDirDesc">仅写入 <code>.md</code> 与 <code>attachments/</code> 图片，不写入任何脚本。</div>
+            </div>
+            <div class="row-actions">
+              <button type="button" id="ob-pick-dir" class="pill-btn" data-i18n="dash.obPickDir">选择文件夹</button>
+              <button type="button" id="ob-sync-now" class="pill-btn" disabled data-i18n="dash.obSyncNow">立即导出全部</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="dash.obAutoSyncTitle">实时自动同步</div>
+              <div class="setting-desc" data-i18n="dash.obAutoSyncDesc">全局笔记修改后自动写入目录；单页笔记需手动导出。</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="ob-auto-sync" aria-label="实时自动同步" data-i18n-aria="dash.obAutoSyncAria">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row log-row">
+            <div id="ob-log" class="ob-log" data-i18n-html="dash.obLogHint">建议在 Obsidian 仓库内新建 <code>WebNotes/</code> 子目录再选中。</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="url-rules" class="tab-content">
+        <h2 class="group-title" data-i18n="dash.rulesTitle">URL 排除规则</h2>
+        <div class="settings-card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="dash.rulesBlockTitle">屏蔽网页域名或路径</div>
+              <div class="setting-desc" data-i18n="dash.rulesBlockDesc">匹配这些关键词的页面会自动隐藏工具条和便签。</div>
+            </div>
+            <div class="row-actions">
+              <input type="text" id="new-rule" class="pill-input" placeholder="如 google.com 或 /search" aria-label="新增排除规则" data-i18n-placeholder="dash.rulesPlaceholder" data-i18n-aria="dash.rulesAria">
+              <button type="button" id="add-rule" class="pill-btn" data-i18n="dash.rulesAdd">添加</button>
+            </div>
+          </div>
+          <ul id="rules-list" class="rules-list"></ul>
+        </div>
+      </section>
+
+      <section id="settings" class="tab-content">
+        <h2 class="group-title" data-i18n="dash.settingsGeneralTitle">常规与悬浮球</h2>
+        <div class="settings-card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="dash.langTitle">界面语言</div>
+              <div class="setting-desc" data-i18n="dash.langDesc">控制菜单、管理中心、编辑器提示与引导的显示语言。</div>
+            </div>
+            <select id="ui-language-select" class="pill-select" aria-label="界面语言" data-i18n-aria="dash.langAria">
+              <option value="auto" data-i18n="dash.langAuto">跟随浏览器</option>
+              <option value="zh-CN" data-i18n="dash.langZhCN">简体中文</option>
+              <option value="en" data-i18n="dash.langEn">English</option>
+            </select>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="dash.showFabTitle">显示全局悬浮球</div>
+              <div class="setting-desc" data-i18n="dash.showFabDesc">关闭后在所有网页隐藏悬浮球。</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="show-global-fab" checked aria-label="显示全局悬浮球" data-i18n-aria="dash.showFabAria">
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="dash.resetFabTitle">重置悬浮球位置</div>
+              <div class="setting-desc" data-i18n="dash.resetFabDesc">恢复悬浮球到默认停靠位置并设为显示。</div>
+            </div>
+            <button type="button" id="reset-fab-pos" class="pill-btn" data-i18n="dash.resetFabBtn">恢复默认位置</button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="dash.replayTourTitle">重播首次互动引导</div>
+              <div class="setting-desc" data-i18n="dash.replayTourDesc">在已打开的网页中重新体验 10 步聚光灯引导。</div>
+            </div>
+            <button type="button" id="replay-onboarding-tour" class="pill-btn" data-i18n="dash.replayTourBtn">开始引导</button>
+          </div>
+        </div>
+
+        <h2 class="group-title group-title-spaced" data-i18n="dash.shortcutsTitle">快捷键</h2>
+        <div class="settings-card">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="dash.chromeCmdTitle">浏览器全局快捷键</div>
+              <div class="setting-desc" id="chrome-cmd-status" data-i18n="dash.chromeCmdLoading">正在读取快捷键绑定…</div>
+              <div class="setting-desc" style="margin-top:6px;" data-i18n="dash.chromeCmdDesc">智能摘录、鼠标处新建无上栏便签、视频截帧均在浏览器扩展快捷键页统一修改或清空；网页、便签编辑区、侧边栏全局生效。</div>
+            </div>
+            <button type="button" id="open-chrome-shortcuts" class="pill-btn" data-i18n="dash.chromeCmdOpenBtn">去修改快捷键</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="note-viewer-modal" class="note-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="note-modal-title">
+    <div class="note-modal-card">
+      <div class="note-modal-head">
+        <div class="note-modal-head-main">
+          <div class="note-modal-title-row">
+            <span id="note-modal-scope-icon" class="note-modal-scope-icon" aria-hidden="true"></span>
+            <h3 id="note-modal-title" class="note-modal-title"></h3>
+            <input type="text" id="note-modal-title-inp" class="note-modal-title-inp hidden" placeholder="笔记标题" aria-label="笔记标题" data-i18n-placeholder="dash.modalTitlePlaceholder" data-i18n-aria="dash.modalTitleAria">
+          </div>
+          <div id="note-modal-meta" class="note-modal-meta hidden"></div>
+        </div>
+        <div class="note-modal-head-actions">
+          <a id="note-modal-open-url" class="icon-action-btn hidden" href="#" target="_blank" rel="noopener noreferrer" title="打开原网页" aria-label="打开原网页" data-i18n-title="dash.openUrlTitle" data-i18n-aria="dash.openUrlTitle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="7" y1="17" x2="17" y2="7"/>
+              <polyline points="7 7 17 7 17 17"/>
+            </svg>
+          </a>
+          <button type="button" id="note-modal-close" class="icon-action-btn" title="关闭" aria-label="关闭笔记查看弹窗" data-i18n-title="dash.modalCloseTitle" data-i18n-aria="dash.modalCloseAria">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="note-modal-body">
+        <div id="note-modal-view" class="wn-rich-view"></div>
+        <div id="note-modal-edit" class="note-modal-edit hidden">
+          <textarea id="note-modal-textarea" class="note-modal-textarea" spellcheck="false" placeholder="输入 Markdown / LaTeX 笔记内容..." data-i18n-placeholder="dash.modalTextareaPlaceholder"></textarea>
+        </div>
+      </div>
+      <div class="note-modal-foot">
+        <div class="note-modal-foot-left">
+          <button type="button" id="note-modal-copy-md" class="icon-action-btn" title="复制 Markdown" aria-label="复制 Markdown" data-i18n-title="dash.modalCopyMdTitle" data-i18n-aria="dash.modalCopyMdAria">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+            </svg>
+          </button>
+          <button type="button" id="note-modal-export-md" class="icon-action-btn" title="导出 .md" aria-label="导出 .md" data-i18n-title="dash.exportMdTitle" data-i18n-aria="dash.modalExportMdAria">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+          </button>
+        </div>
+        <div class="note-modal-foot-right">
+          <button type="button" id="note-modal-edit-btn" class="pill-btn" data-i18n="dash.modalEdit">编辑</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="dash-toast" class="dash-toast" role="status" aria-live="polite"></div>
+  <script src="assets/wn-core.js"></script>
+  <script src="assets/wn-asset-db.js"></script>
+  <script src="assets/wn-dashboard-export.js"></script>
+  <script src="assets/wn-render.js"></script>
+  <script src="dashboard.js"></script>
+</body>
+</html>

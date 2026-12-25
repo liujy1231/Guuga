@@ -1,0 +1,18 @@
+# Video assets are distributed via Release attachments or external links
+*.mp4
+*.mov
+*.avi
+*.mkv
+
+# Local packages & build/test scratch
+*.zip
+node_modules/
+tests/.tmp/
+handoff.md
+Microsoft/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

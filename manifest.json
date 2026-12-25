@@ -1,0 +1,81 @@
+{
+   "action": {
+      "default_icon": {
+         "128": "icons/icon128.png",
+         "16": "icons/icon16.png",
+         "48": "icons/icon48.png"
+      }
+   },
+   "background": {
+      "service_worker": "background.js"
+   },
+  "commands": {
+    "clip-to-note": {
+      "description": "__MSG_cmdClipToNote__",
+      "suggested_key": {
+        "default": "Alt+Shift+E",
+        "mac": "Alt+Shift+E"
+      }
+    },
+    "new-focus-note": {
+      "description": "__MSG_cmdNewFocusNote__",
+      "suggested_key": {
+        "default": "Alt+Shift+Q",
+        "mac": "Alt+Shift+Q"
+      }
+    },
+    "video-screenshot": {
+      "description": "__MSG_cmdVideoScreenshot__",
+      "suggested_key": {
+        "default": "Alt+Shift+S",
+        "mac": "Alt+Shift+S"
+      }
+    }
+  },
+   "content_scripts": [
+      {
+         "js": [
+            "assets/wn-render.js",
+            "content.js"
+         ],
+         "matches": [
+            "<all_urls>"
+         ]
+      }
+   ],
+   "default_locale": "zh_CN",
+   "description": "__MSG_extDescription__",
+   "host_permissions": [
+      "<all_urls>"
+   ],
+   "icons": {
+      "128": "icons/icon128.png",
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+   },
+   "manifest_version": 3,
+   "name": "__MSG_extName__",
+   "options_page": "dashboard.html",
+   "permissions": [
+      "storage",
+      "unlimitedStorage",
+      "contextMenus",
+      "activeTab",
+      "scripting",
+      "clipboardRead",
+      "clipboardWrite",
+      "offscreen"
+   ],
+   "version": "1.0.0",
+   "web_accessible_resources": [
+      {
+         "matches": [
+            "<all_urls>"
+         ],
+         "resources": [
+            "assets/*",
+            "content.css"
+         ]
+      }
+   ]
+}
