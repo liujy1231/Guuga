@@ -1,0 +1,22 @@
+{
+  "extName": {
+    "message": "Guuga：网页便签与轻松学习",
+    "description": "Extension display name"
+  },
+  "extDescription": {
+    "message": "在任意网页上写 Markdown / LaTeX 实时预览便签、批注高亮、视频学习截图、智能摘录并同步至 Obsidian。",
+    "description": "Extension description"
+  },
+  "cmdClipToNote": {
+    "message": "智能摘录到当前笔记（自动识别网页选中内容、公式、图片，或剪贴板与侧边栏内容）",
+    "description": "Command description for clip-to-note"
+  },
+  "cmdNewFocusNote": {
+    "message": "在鼠标位置新建无上栏临时便签",
+    "description": "Command description for new-focus-note"
+  },
+  "cmdVideoScreenshot": {
+    "message": "视频学习截图（自动识别视频源、暂停并附时间戳到当前笔记）",
+    "description": "Command description for video-screenshot"
+  }
+}

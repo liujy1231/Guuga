@@ -1,0 +1,58 @@
+name: Guuga CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build extension bundles
+        run: npm run build
+
+      - name: Run unit & regression tests
+        run: |
+          npm run test:unit
+          npm run test:regression
+
+      - name: Package clean runtime extension zip
+        run: |
+          VERSION=$(node -p "require('./manifest.json').version")
+          PKG_NAME="Guuga-v${VERSION}"
+          STAGE_DIR="/tmp/${PKG_NAME}"
+          rm -rf "$STAGE_DIR" "${PKG_NAME}.zip"
+          mkdir -p "$STAGE_DIR"
+          cp manifest.json LICENSE background.js content.js content.css \
+             dashboard.html dashboard.js dashboard.css \
+             popup.html popup.js offscreen.html offscreen.js "$STAGE_DIR/"
+          cp -r assets icons _locales "$STAGE_DIR/"
+          (cd "$STAGE_DIR" && zip -r "${GITHUB_WORKSPACE}/${PKG_NAME}.zip" .)
+          echo "PKG_NAME=$PKG_NAME" >> "$GITHUB_ENV"
+
+      - name: Upload packaged zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PKG_NAME }}
+          path: ${{ env.PKG_NAME }}.zip
+          retention-days: 7

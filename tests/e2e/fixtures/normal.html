@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>WebNote Test - Normal Page</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 40px 60px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.7;
+      min-height: 3000px;
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    article { max-width: 780px; margin: 0 auto; }
+    .card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 20px;
+      margin: 24px 0;
+    }
+    .spacer { height: 2200px; }
+  </style>
+</head>
+<body>
+  <article>
+    <h1>WebNote 自动化测试标准页面</h1>
+    <p id="hl-paragraph">这是一个用于测试<strong>跨节点</strong>高亮和<em>选区摘录</em>的普通段落。重复词：测试目标在这里，另一处测试目标在后面。</p>
+    <div class="card">
+      <p id="formula-paragraph">
+        质能方程：
+        <span class="katex" id="sample-katex">
+          <span class="katex-mathml">
+            <math xmlns="http://www.w3.org/1998/Math/MathML">
+              <semantics>
+                <mrow><mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></mrow>
+                <annotation encoding="application/x-tex">E = mc^2</annotation>
+              </semantics>
+            </math>
+          </span>
+          <span class="katex-html" aria-hidden="true">E = mc²</span>
+        </span>
+        ，以及后续说明文字。
+      </p>
+    </div>
+    <div class="card" id="draw-target" style="height: 220px; background: #eef2ff;">
+      在此区域测试画框与滚动跟随。
+    </div>
+    <div class="card">
+      <table id="sample-table" border="1" cellpadding="6">
+        <thead><tr><th>名称</th><th>数值</th></tr></thead>
+        <tbody><tr><td>Alpha</td><td>42</td></tr><tr><td>Beta</td><td>99</td></tr></tbody>
+      </table>
+    </div>
+    <div class="spacer"></div>
+    <p id="bottom-marker">页面底部标记</p>
+  </article>
+</body>
+</html>

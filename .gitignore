@@ -1,0 +1,15 @@
+# Media & release archives
+*.mp4
+*.zip
+
+# Dependencies & OS junk
+node_modules/
+.DS_Store
+Thumbs.db
+
+# Local test profiles & Windows/PowerShell accidental caches
+tests/.tmp/
+Microsoft/
+
+# Local AI session handoff
+handoff.md

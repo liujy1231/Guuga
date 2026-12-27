@@ -1,0 +1,22 @@
+{
+  "extName": {
+    "message": "Guuga: Web Notes & Learn with Ease",
+    "description": "Extension display name"
+  },
+  "extDescription": {
+    "message": "Annotate websites with live-preview Markdown/LaTeX sticky notes, focus mode, image pasting, shortcut web clipping, video frame capture, and Obsidian Vault sync.",
+    "description": "Extension description"
+  },
+  "cmdClipToNote": {
+    "message": "Smart clip to active note (selection, formula, image, clipboard, or side panel)",
+    "description": "Command description for clip-to-note"
+  },
+  "cmdNewFocusNote": {
+    "message": "New borderless focus note at cursor",
+    "description": "Command description for new-focus-note"
+  },
+  "cmdVideoScreenshot": {
+    "message": "Video frame screenshot (auto-pause with timestamp into active note)",
+    "description": "Command description for video-screenshot"
+  }
+}
