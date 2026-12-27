@@ -15,6 +15,7 @@ import {
   stripVideoTimeParam, migrateNote,
 } from './parsers.js';
 import { computeCascadeCoords } from '../shared/note-invariants.mjs';
+import { isRestrictedPdfDocumentMeta } from '../shared/url-rules.mjs';
 import { canonicalJson } from '../shared/stable-json.mjs';
 import {
   TOKEN_SPEC, INLINE_TOKEN_RE, normalizeBareLatexSymbols, splitTopLevelLatex, renderLatexToHtml,
@@ -75,6 +76,18 @@ import { dataURLToBlob, createScreenshotOverlayModule } from './screenshot-overl
   });
   if (window.hasWebNoteInjected) return;
   window.hasWebNoteInjected = true;
+  const isRestrictedPdfDoc = isRestrictedPdfDocumentMeta({
+    contentType: document.contentType,
+    bodyChildCount: document.body?.children?.length || 0,
+    firstChildTag: document.body?.firstElementChild?.tagName || '',
+    firstChildType: document.body?.firstElementChild?.getAttribute?.('type') || '',
+  });
+  if (isRestrictedPdfDoc) {
+    chrome.runtime?.onMessage?.addListener?.((_msg, _sender, reply) => {
+      reply({ ok: false, restricted: true });
+    });
+    return;
+  }
 
 
 // ── State ─────────────────────────────────────────────────────────────────────
@@ -156,6 +169,10 @@ let urlExclusionOverridden = false;
 let isToolbarDragging = false;
 let lastNormUrl = '';
 const WN_INSTANCE_ID = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+const lifecycleAbort = new AbortController();
+const lifecycleSignal = lifecycleAbort.signal;
+let contextInvalidated = false;
+const isExtensionContextValid = () => !contextInvalidated && !!chrome?.runtime?.id;
 let hostCssReady = false;
 let cachedContentCssText = null;
 let lastRenderedDrawingsKey = '';
@@ -184,7 +201,7 @@ const getPageAnnotations = () => annotationHistory.getPageAnnotations();
 const saveDrawingSnapshot = (pre) => annotationHistory.saveSnapshot(pre);
 const performUndo = () => annotationHistory.performUndo();
 const performRedo = () => annotationHistory.performRedo();
-annotationHistory.bindHostOwnershipRelease();
+annotationHistory.bindHostOwnershipRelease(lifecycleSignal);
 
 
 
@@ -192,7 +209,7 @@ document.addEventListener('pointermove', (e) => {
   lastMousePos = { x: e.clientX, y: e.clientY };
   const host = document.querySelector('#webnote-shadow-host');
   isPointerInPage = !(host && (e.target === host || host.contains(e.target)));
-}, { passive: true, capture: true });
+}, { passive: true, capture: true, signal: lifecycleSignal });
 
 let activeHlColor = '#fef08a';
 
@@ -387,9 +404,9 @@ async function init() {
     restoreHighlights();
     renderDrawings();
     updateBadge();
-    window.addEventListener('scroll', scheduleScrollSync, { passive: true });
-    document.addEventListener('scroll', scheduleScrollSync, { capture: true, passive: true });
-    window.addEventListener('resize', handleWindowResize, { passive: true });
+    window.addEventListener('scroll', scheduleScrollSync, { passive: true, signal: lifecycleSignal });
+    document.addEventListener('scroll', scheduleScrollSync, { capture: true, passive: true, signal: lifecycleSignal });
+    window.addEventListener('resize', handleWindowResize, { passive: true, signal: lifecycleSignal });
     initNavigationWatchers();
     updatePinnedPositions();
     initDone = true;
@@ -599,7 +616,12 @@ function revealHost(host) {
 }
 
 function loadContentCssIntoShadow(targetShadow, host) {
-  const cssUrl = chrome.runtime.getURL('content.css') + '?v=' + (chrome.runtime.getManifest?.().version || '1.0.0');
+  if (!isExtensionContextValid()) {
+    cleanupOnContextInvalidated();
+    return;
+  }
+  const version = chrome.runtime.getManifest?.().version || '1.0.0';
+  const cssUrl = `${chrome.runtime.getURL('content.css')}?v=${encodeURIComponent(version)}&b=${encodeURIComponent(WN_INSTANCE_ID)}`;
   if (cachedContentCssText) {
     const st = document.createElement('style');
     st.setAttribute('data-wn-main-css', '1');
@@ -615,6 +637,10 @@ function loadContentCssIntoShadow(targetShadow, host) {
   const onDone = () => {
     if (settled) return;
     settled = true;
+    if (!isExtensionContextValid()) {
+      cleanupOnContextInvalidated();
+      return;
+    }
     try {
       const sheet = link.sheet;
       if (sheet && sheet.cssRules) {
@@ -632,6 +658,10 @@ function loadContentCssIntoShadow(targetShadow, host) {
 function ensureHostObserver() {
   if (hostObserver || !document.documentElement) return;
   hostObserver = new MutationObserver(() => {
+    if (!isExtensionContextValid()) {
+      cleanupOnContextInvalidated();
+      return;
+    }
     const mountParent = document.documentElement || document.body;
     if (!mountParent) return;
     const host = document.querySelector('#webnote-shadow-host');
@@ -645,6 +675,10 @@ function ensureHostObserver() {
 }
 
 function ensureHostAttached() {
+  if (!isExtensionContextValid()) {
+    cleanupOnContextInvalidated();
+    return;
+  }
   const mountParent = document.documentElement || document.body;
   if (!mountParent) return;
   const host = document.querySelector('#webnote-shadow-host');
@@ -766,6 +800,10 @@ function applyToolbarStateToDOM(bar, opts = {}) {
 }
 
 function injectUI() {
+  if (!isExtensionContextValid()) {
+    cleanupOnContextInvalidated();
+    return;
+  }
   const mountParent = document.documentElement || document.body;
   if (!mountParent) return;
   let ex = document.querySelector('#webnote-shadow-host');
@@ -1022,7 +1060,7 @@ function injectUI() {
       const path = e.composedPath ? e.composedPath() : [];
       if (!path.includes(qc)) qc.classList.add('hidden');
     }
-  });
+  }, { signal: lifecycleSignal });
 
   // Titleless Hairline-Divided Sidebar (Style 2 Underline Tabs, No Bottom Button)
   const sb = document.createElement('div');
@@ -1401,16 +1439,24 @@ function bindEvents(el, note) {
   titleInp.addEventListener('focus', () => {
     if (titleInp.readOnly) titleInp.blur();
   });
-  titleInp.addEventListener('dblclick', (e) => {
+  const startTitleRename = ({ selectAll = false } = {}) => {
     if (note.displayMode === 'focus') return;
-    e.stopPropagation();
     titleBackup = titleInp.value;
     titleInp.readOnly = false;
     titleInp.classList.add('is-renaming');
     attachRenameListeners();
     titleInp.focus();
-    const endPos = titleInp.value.length;
-    try { titleInp.setSelectionRange(endPos, endPos); } catch (_) {}
+    if (selectAll) {
+      try { titleInp.select(); } catch (_) {}
+    } else {
+      const endPos = titleInp.value.length;
+      try { titleInp.setSelectionRange(endPos, endPos); } catch (_) {}
+    }
+  };
+  el._wnStartTitleRename = startTitleRename;
+  titleInp.addEventListener('dblclick', (e) => {
+    e.stopPropagation();
+    startTitleRename({ selectAll: false });
   });
   titleInp.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') e.stopPropagation();
@@ -2074,7 +2120,7 @@ function showSelectedFormulaBox(el) {
   positionSelectedFormulaBox();
 }
 
-window.addEventListener('scroll', positionSelectedFormulaBox, { passive: true });
+window.addEventListener('scroll', positionSelectedFormulaBox, { passive: true, signal: lifecycleSignal });
 
 document.addEventListener('mouseover', e => {
   const host = document.querySelector('#webnote-shadow-host');
@@ -2088,13 +2134,13 @@ document.addEventListener('mouseover', e => {
   }
   currentHoveredFormula = findFormulaElement(e.target);
   currentHoveredImg = findImageNearElement(e.target, e.clientX, e.clientY);
-}, { passive: true });
+}, { passive: true, signal: lifecycleSignal });
 
 document.documentElement.addEventListener('mouseleave', () => {
   isPointerInPage = false;
   currentHoveredImg = null;
   currentHoveredFormula = null;
-}, { passive: true });
+}, { passive: true, signal: lifecycleSignal });
 
 document.addEventListener('mousedown', e => {
   if (e.button !== 0) return;
@@ -2107,7 +2153,7 @@ document.addEventListener('mousedown', e => {
     formulaDragCandidate = null;
     if (selectedFormulaEl) clearSelectedFormulaBox();
   }
-}, true);
+}, { capture: true, signal: lifecycleSignal });
 
 document.addEventListener('mouseup', e => {
   if (!formulaDragCandidate) return;
@@ -2119,14 +2165,14 @@ document.addEventListener('mouseup', e => {
   if ((selCollapsed && dragDist >= 6) || (e.altKey && dragDist < 6)) {
     showSelectedFormulaBox(cand.el);
   }
-}, true);
+}, { capture: true, signal: lifecycleSignal });
 
 let lastSelectionSnapshot = null;
 let lastPageMouseDownAt = 0;
 document.addEventListener('mousedown', e => {
   const host = document.querySelector('#webnote-shadow-host');
   if (!host || !host.contains(e.target)) lastPageMouseDownAt = Date.now();
-}, true);
+}, { capture: true, signal: lifecycleSignal });
 
 function getDeepWebpageSelection() {
   const host = document.querySelector('#webnote-shadow-host');
@@ -2223,7 +2269,7 @@ document.addEventListener('selectionchange', () => {
   if (!text.trim()) return;
   if (host && host.contains(sel.anchorNode)) return;
   lastSelectionSnapshot = { range: sel.getRangeAt(0).cloneRange(), text, t: Date.now(), consumed: false };
-});
+}, { signal: lifecycleSignal });
 
 window.addEventListener('keydown', async e => {
   const host = document.querySelector('#webnote-shadow-host');
@@ -2277,7 +2323,7 @@ window.addEventListener('keydown', async e => {
       }, 25);
     }
   }
-}, true);
+}, { capture: true, signal: lifecycleSignal });
 
 document.addEventListener('contextmenu', e => {
   lastTarget = e.target;
@@ -2292,7 +2338,7 @@ document.addEventListener('contextmenu', e => {
   } else {
     lastPageRange = null;
   }
-}, true);
+}, { capture: true, signal: lifecycleSignal });
 
 function addHighlight(text) {
   if (!text || !String(text).trim()) return;
@@ -2590,12 +2636,8 @@ function updateSidebarList(query = '') {
         const el = shadow.querySelector(`#note-${note.id}`);
         if (el) {
           el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          const titleInp = el.querySelector('.t-inp');
-          if (titleInp) {
-            titleInp.readOnly = false;
-            titleInp.classList.add('is-renaming');
-            titleInp.focus();
-            titleInp.select();
+          if (typeof el._wnStartTitleRename === 'function') {
+            el._wnStartTitleRename({ selectAll: true });
           }
         }
       };
@@ -2726,6 +2768,10 @@ function syncPageNotesFromStorage(newNotes) {
 
 if (chrome?.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (!isExtensionContextValid()) {
+      cleanupOnContextInvalidated();
+      return;
+    }
     if (area !== 'local') return;
     if (changes.global_notes) {
       syncGlobalNotesFromStorage(changes.global_notes.newValue || []);
@@ -2793,7 +2839,17 @@ function deleteNoteInstance(note) {
 
 let storageQueue = Promise.resolve();
 function enqueueStorageWrite(task) {
-  storageQueue = storageQueue.then(task).catch((err) => {
+  storageQueue = storageQueue.then(() => {
+    if (!isExtensionContextValid()) {
+      cleanupOnContextInvalidated();
+      return;
+    }
+    return task();
+  }).catch((err) => {
+    if (/Extension context invalidated/i.test(String(err?.message || err || ''))) {
+      cleanupOnContextInvalidated();
+      return;
+    }
     console.warn('[WebNote] Storage write error:', err);
   });
   return storageQueue;
@@ -3292,7 +3348,7 @@ function setupDrawingBoard(svg, bar) {
       saveDrawings();
       renderDrawings();
     }
-  }, true);
+  }, { capture: true, signal: lifecycleSignal });
 
   // Action Buttons
   bar.querySelector('.db-min-icon').onclick = () => {
@@ -3548,7 +3604,7 @@ function setupDrawingBoard(svg, bar) {
     });
     dragEl.addEventListener('pointercancel', finishDrag);
     dragEl.addEventListener('lostpointercapture', finishDrag);
-    window.addEventListener('blur', finishDrag);
+    window.addEventListener('blur', finishDrag, { signal: lifecycleSignal });
   };
   setupDrag(fullBar, true);
   setupDrag(minIcon, false);
@@ -3591,8 +3647,8 @@ function setupDrawingBoard(svg, bar) {
       }, 0);
     }
   };
-  window.addEventListener('mouseup', onHighlightPointerEnd, true);
-  window.addEventListener('pointerup', onHighlightPointerEnd, true);
+  window.addEventListener('mouseup', onHighlightPointerEnd, { capture: true, signal: lifecycleSignal });
+  window.addEventListener('pointerup', onHighlightPointerEnd, { capture: true, signal: lifecycleSignal });
 
   const findHighlightAtPoint = (clientX, clientY) => {
     const hits = collectElementsAtPointDeep(clientX, clientY);
@@ -3820,7 +3876,7 @@ function setupDrawingBoard(svg, bar) {
     drawings.push(d);
     saveDrawings();
     renderDrawings();
-  });
+  }, { signal: lifecycleSignal });
 }
 
 // ── Messages ──────────────────────────────────────────────────────────────────
@@ -3929,9 +3985,28 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
 let navWatchersBound = false;
 let urlCheckTimer = null;
 function cleanupOnContextInvalidated() {
+  if (contextInvalidated) return;
+  contextInvalidated = true;
   if (urlCheckTimer) { clearInterval(urlCheckTimer); urlCheckTimer = null; }
+  if (scrollSyncRaf !== null) {
+    try { cancelAnimationFrame(scrollSyncRaf); } catch (_) {}
+    scrollSyncRaf = null;
+  }
+  restoreHlTimers.forEach((tid) => clearTimeout(tid));
+  restoreHlTimers = [];
+  if (hlKeepAliveDebounce) { clearTimeout(hlKeepAliveDebounce); hlKeepAliveDebounce = null; }
   if (hostObserver) { try { hostObserver.disconnect(); } catch (_) {} hostObserver = null; }
+  if (hlKeepAliveObserver) { try { hlKeepAliveObserver.disconnect(); } catch (_) {} hlKeepAliveObserver = null; }
+  try { endOnboardingTour({ markDone: false, keepDemoNote: false }); } catch (_) {}
+  if (shadow) {
+    shadow.querySelectorAll('.webnote-sticky').forEach(destroyNoteElement);
+  }
+  const ownedHost = document.querySelector(`#webnote-shadow-host[data-wn-instance="${WN_INSTANCE_ID}"]`);
+  if (ownedHost) ownedHost.remove();
+  shadow = null;
   scrollContainerCache.clear();
+  try { lifecycleAbort.abort(); } catch (_) {}
+  window.hasWebNoteInjected = false;
 }
 function checkUrlChange() {
   if (!chrome?.runtime?.id) {
@@ -3959,6 +4034,10 @@ function checkUrlChange() {
 }
 
 async function refreshFromStorage() {
+  if (!isExtensionContextValid()) {
+    cleanupOnContextInvalidated();
+    return;
+  }
   if (!initDone) return;
   try {
     ensureHostAttached();
@@ -4001,19 +4080,19 @@ async function refreshFromStorage() {
 function initNavigationWatchers() {
   if (navWatchersBound) return;
   navWatchersBound = true;
-  window.addEventListener('popstate', checkUrlChange);
-  window.addEventListener('hashchange', checkUrlChange);
-  window.addEventListener('pageshow', refreshFromStorage);
+  window.addEventListener('popstate', checkUrlChange, { signal: lifecycleSignal });
+  window.addEventListener('hashchange', checkUrlChange, { signal: lifecycleSignal });
+  window.addEventListener('pageshow', refreshFromStorage, { signal: lifecycleSignal });
   document.addEventListener('prerenderingchange', () => {
     handleWindowResize();
     refreshFromStorage();
-  });
+  }, { signal: lifecycleSignal });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       refreshFromStorage();
       refreshBoundCommands();
     }
-  });
+  }, { signal: lifecycleSignal });
   if (urlCheckTimer) clearInterval(urlCheckTimer);
   urlCheckTimer = setInterval(checkUrlChange, 1000);
 }

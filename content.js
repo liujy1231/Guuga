@@ -248,7 +248,9 @@
       "dash.shortcutsTitle": "快捷键",
       "dash.chromeCmdTitle": "浏览器全局快捷键",
       "dash.chromeCmdLoading": "正在读取快捷键绑定…",
-      "dash.chromeCmdDesc": "智能摘录、鼠标处新建无上栏便签、视频截帧均在浏览器扩展快捷键页统一修改或清空；网页、便签编辑区、侧边栏全局生效。",
+      "dash.chromeCmdDesc": "智能摘录、鼠标处新建无上栏便签、视频截帧均在浏览器扩展快捷键页统一修改或清空；若设置与其他命令/扩展重复，浏览器通常会静默覆盖原绑定或使冲突项留空，返回本页会自动刷新状态。",
+      "dash.chromeCmdUnboundWarn": "部分快捷键当前未绑定（可能与其他扩展冲突被跳过，或在浏览器快捷键页被覆盖清空），请点右侧重新设置。",
+      "dash.chromeCmdDuplicateWarn": "检测到重复快捷键：{keys}，请前往浏览器快捷键页分别设置。",
       "dash.chromeCmdOpenBtn": "去修改快捷键",
       "dash.chromeCmdEmpty": "已注册命令，点击右侧去修改。",
       "dash.chromeCmdFallback": "请在 {url} 中修改快捷键。",
@@ -406,7 +408,9 @@
       "dash.shortcutsTitle": "Shortcuts",
       "dash.chromeCmdTitle": "Browser Global Shortcuts",
       "dash.chromeCmdLoading": "Reading shortcut bindings…",
-      "dash.chromeCmdDesc": "Edit or clear smart clip, quick note at cursor, and video screenshot shortcuts on the browser extensions shortcuts page.",
+      "dash.chromeCmdDesc": "Edit or clear smart clip, quick note at cursor, and video screenshot shortcuts on the browser extensions shortcuts page. Duplicate bindings silently overwrite the previous command or leave conflicting defaults unbound; returning here refreshes status automatically.",
+      "dash.chromeCmdUnboundWarn": "Some shortcuts are currently unbound (skipped due to an extension conflict or cleared on the shortcuts page). Click Edit Shortcuts to set them.",
+      "dash.chromeCmdDuplicateWarn": "Duplicate shortcut detected: {keys}. Please assign distinct keys on the browser shortcuts page.",
       "dash.chromeCmdOpenBtn": "Edit Shortcuts",
       "dash.chromeCmdEmpty": "Commands registered. Click right to customize.",
       "dash.chromeCmdFallback": "Change shortcuts at {url}.",
@@ -1326,6 +1330,18 @@
     } catch (_) {
       return normUrl(rawUrl || "");
     }
+  }
+  function isRestrictedPdfDocumentMeta({
+    contentType = "",
+    bodyChildCount = 0,
+    firstChildTag = "",
+    firstChildType = ""
+  } = {}) {
+    const ct = String(contentType || "").split(";")[0].trim().toLowerCase();
+    if (ct === "application/pdf") return true;
+    const tag = String(firstChildTag || "").toUpperCase();
+    const embedType = String(firstChildType || "").split(";")[0].trim().toLowerCase();
+    return Number(bodyChildCount) === 1 && tag === "EMBED" && embedType === "application/pdf";
   }
 
   // src/shared/table-core.mjs
@@ -9729,14 +9745,14 @@ ${clipMd}` : clipMd;
       }
       return false;
     }
-    function bindHostOwnershipRelease() {
+    function bindHostOwnershipRelease(signal = null) {
       document.addEventListener("pointerdown", (e) => {
         if (getActiveTool() !== "cursor") return;
         const host = document.querySelector("#webnote-shadow-host");
         const path = e.composedPath ? e.composedPath() : [e.target];
         if (host && path.some((n) => n === host)) return;
         history.releaseOwnership();
-      }, true);
+      }, signal ? { capture: true, signal } : true);
     }
     return {
       getPageAnnotations,
@@ -14283,6 +14299,18 @@ ${clipMd}` : clipMd;
     });
     if (window.hasWebNoteInjected) return;
     window.hasWebNoteInjected = true;
+    const isRestrictedPdfDoc = isRestrictedPdfDocumentMeta({
+      contentType: document.contentType,
+      bodyChildCount: document.body?.children?.length || 0,
+      firstChildTag: document.body?.firstElementChild?.tagName || "",
+      firstChildType: document.body?.firstElementChild?.getAttribute?.("type") || ""
+    });
+    if (isRestrictedPdfDoc) {
+      chrome.runtime?.onMessage?.addListener?.((_msg, _sender, reply) => {
+        reply({ ok: false, restricted: true });
+      });
+      return;
+    }
     let notes = [];
     let globalNotes = [];
     let highlights = [];
@@ -14359,6 +14387,10 @@ ${clipMd}` : clipMd;
     let isToolbarDragging = false;
     let lastNormUrl = "";
     const WN_INSTANCE_ID2 = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const lifecycleAbort = new AbortController();
+    const lifecycleSignal = lifecycleAbort.signal;
+    let contextInvalidated = false;
+    const isExtensionContextValid = () => !contextInvalidated && !!chrome?.runtime?.id;
     let hostCssReady = false;
     let cachedContentCssText = null;
     let lastRenderedDrawingsKey = "";
@@ -14392,12 +14424,12 @@ ${clipMd}` : clipMd;
     const saveDrawingSnapshot = (pre) => annotationHistory.saveSnapshot(pre);
     const performUndo = () => annotationHistory.performUndo();
     const performRedo = () => annotationHistory.performRedo();
-    annotationHistory.bindHostOwnershipRelease();
+    annotationHistory.bindHostOwnershipRelease(lifecycleSignal);
     document.addEventListener("pointermove", (e) => {
       lastMousePos = { x: e.clientX, y: e.clientY };
       const host = document.querySelector("#webnote-shadow-host");
       isPointerInPage = !(host && (e.target === host || host.contains(e.target)));
-    }, { passive: true, capture: true });
+    }, { passive: true, capture: true, signal: lifecycleSignal });
     let activeHlColor = "#fef08a";
     function isUrlExcluded() {
       const list = rules?.hiddenUrls || [];
@@ -14574,9 +14606,9 @@ ${clipMd}` : clipMd;
         restoreHighlights();
         renderDrawings();
         updateBadge();
-        window.addEventListener("scroll", scheduleScrollSync, { passive: true });
-        document.addEventListener("scroll", scheduleScrollSync, { capture: true, passive: true });
-        window.addEventListener("resize", handleWindowResize, { passive: true });
+        window.addEventListener("scroll", scheduleScrollSync, { passive: true, signal: lifecycleSignal });
+        document.addEventListener("scroll", scheduleScrollSync, { capture: true, passive: true, signal: lifecycleSignal });
+        window.addEventListener("resize", handleWindowResize, { passive: true, signal: lifecycleSignal });
         initNavigationWatchers();
         updatePinnedPositions();
         initDone = true;
@@ -14767,7 +14799,12 @@ ${clipMd}` : clipMd;
       });
     }
     function loadContentCssIntoShadow(targetShadow, host) {
-      const cssUrl = chrome.runtime.getURL("content.css") + "?v=" + (chrome.runtime.getManifest?.().version || "1.0.0");
+      if (!isExtensionContextValid()) {
+        cleanupOnContextInvalidated();
+        return;
+      }
+      const version = chrome.runtime.getManifest?.().version || "1.0.0";
+      const cssUrl = `${chrome.runtime.getURL("content.css")}?v=${encodeURIComponent(version)}&b=${encodeURIComponent(WN_INSTANCE_ID2)}`;
       if (cachedContentCssText) {
         const st = document.createElement("style");
         st.setAttribute("data-wn-main-css", "1");
@@ -14783,6 +14820,10 @@ ${clipMd}` : clipMd;
       const onDone = () => {
         if (settled) return;
         settled = true;
+        if (!isExtensionContextValid()) {
+          cleanupOnContextInvalidated();
+          return;
+        }
         try {
           const sheet = link.sheet;
           if (sheet && sheet.cssRules) {
@@ -14800,6 +14841,10 @@ ${clipMd}` : clipMd;
     function ensureHostObserver() {
       if (hostObserver || !document.documentElement) return;
       hostObserver = new MutationObserver(() => {
+        if (!isExtensionContextValid()) {
+          cleanupOnContextInvalidated();
+          return;
+        }
         const mountParent = document.documentElement || document.body;
         if (!mountParent) return;
         const host = document.querySelector("#webnote-shadow-host");
@@ -14812,6 +14857,10 @@ ${clipMd}` : clipMd;
       hostObserver.observe(document.documentElement, { childList: true });
     }
     function ensureHostAttached() {
+      if (!isExtensionContextValid()) {
+        cleanupOnContextInvalidated();
+        return;
+      }
       const mountParent = document.documentElement || document.body;
       if (!mountParent) return;
       const host = document.querySelector("#webnote-shadow-host");
@@ -14925,6 +14974,10 @@ ${clipMd}` : clipMd;
       releaseNoAnim();
     }
     function injectUI() {
+      if (!isExtensionContextValid()) {
+        cleanupOnContextInvalidated();
+        return;
+      }
       const mountParent = document.documentElement || document.body;
       if (!mountParent) return;
       let ex = document.querySelector("#webnote-shadow-host");
@@ -15176,7 +15229,7 @@ ${clipMd}` : clipMd;
           const path = e.composedPath ? e.composedPath() : [];
           if (!path.includes(qc)) qc.classList.add("hidden");
         }
-      });
+      }, { signal: lifecycleSignal });
       const sb = document.createElement("div");
       sb.id = "webnote-sidebar";
       sb.className = "webnote-sidebar hidden";
@@ -15535,19 +15588,30 @@ ${clipMd}` : clipMd;
       titleInp.addEventListener("focus", () => {
         if (titleInp.readOnly) titleInp.blur();
       });
-      titleInp.addEventListener("dblclick", (e) => {
+      const startTitleRename = ({ selectAll = false } = {}) => {
         if (note.displayMode === "focus") return;
-        e.stopPropagation();
         titleBackup = titleInp.value;
         titleInp.readOnly = false;
         titleInp.classList.add("is-renaming");
         attachRenameListeners();
         titleInp.focus();
-        const endPos = titleInp.value.length;
-        try {
-          titleInp.setSelectionRange(endPos, endPos);
-        } catch (_) {
+        if (selectAll) {
+          try {
+            titleInp.select();
+          } catch (_) {
+          }
+        } else {
+          const endPos = titleInp.value.length;
+          try {
+            titleInp.setSelectionRange(endPos, endPos);
+          } catch (_) {
+          }
         }
+      };
+      el._wnStartTitleRename = startTitleRename;
+      titleInp.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        startTitleRename({ selectAll: false });
       });
       titleInp.addEventListener("keydown", (e) => {
         if (e.key !== "Escape") e.stopPropagation();
@@ -16202,7 +16266,7 @@ ${clipMd}` : clipMd;
       box.classList.remove("hidden");
       positionSelectedFormulaBox();
     }
-    window.addEventListener("scroll", positionSelectedFormulaBox, { passive: true });
+    window.addEventListener("scroll", positionSelectedFormulaBox, { passive: true, signal: lifecycleSignal });
     document.addEventListener("mouseover", (e) => {
       const host = document.querySelector("#webnote-shadow-host");
       if (host && (e.target === host || host.contains(e.target))) {
@@ -16215,12 +16279,12 @@ ${clipMd}` : clipMd;
       }
       currentHoveredFormula = findFormulaElement(e.target);
       currentHoveredImg = findImageNearElement(e.target, e.clientX, e.clientY);
-    }, { passive: true });
+    }, { passive: true, signal: lifecycleSignal });
     document.documentElement.addEventListener("mouseleave", () => {
       isPointerInPage = false;
       currentHoveredImg = null;
       currentHoveredFormula = null;
-    }, { passive: true });
+    }, { passive: true, signal: lifecycleSignal });
     document.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
       const host = document.querySelector("#webnote-shadow-host");
@@ -16232,7 +16296,7 @@ ${clipMd}` : clipMd;
         formulaDragCandidate = null;
         if (selectedFormulaEl) clearSelectedFormulaBox();
       }
-    }, true);
+    }, { capture: true, signal: lifecycleSignal });
     document.addEventListener("mouseup", (e) => {
       if (!formulaDragCandidate) return;
       const cand = formulaDragCandidate;
@@ -16243,13 +16307,13 @@ ${clipMd}` : clipMd;
       if (selCollapsed && dragDist >= 6 || e.altKey && dragDist < 6) {
         showSelectedFormulaBox(cand.el);
       }
-    }, true);
+    }, { capture: true, signal: lifecycleSignal });
     let lastSelectionSnapshot = null;
     let lastPageMouseDownAt = 0;
     document.addEventListener("mousedown", (e) => {
       const host = document.querySelector("#webnote-shadow-host");
       if (!host || !host.contains(e.target)) lastPageMouseDownAt = Date.now();
-    }, true);
+    }, { capture: true, signal: lifecycleSignal });
     function getDeepWebpageSelection() {
       const host = document.querySelector("#webnote-shadow-host");
       const isNodeInWebNote = (node) => !!(host && node && (node === host || host.contains(node)));
@@ -16339,7 +16403,7 @@ ${clipMd}` : clipMd;
       if (!text.trim()) return;
       if (host && host.contains(sel.anchorNode)) return;
       lastSelectionSnapshot = { range: sel.getRangeAt(0).cloneRange(), text, t: Date.now(), consumed: false };
-    });
+    }, { signal: lifecycleSignal });
     window.addEventListener("keydown", async (e) => {
       const host = document.querySelector("#webnote-shadow-host");
       const inShadowHost = !!(host && (e.target === host || host.contains(e.target) || e.composedPath && e.composedPath().some((n) => n === host)));
@@ -16391,7 +16455,7 @@ ${clipMd}` : clipMd;
           }, 25);
         }
       }
-    }, true);
+    }, { capture: true, signal: lifecycleSignal });
     document.addEventListener("contextmenu", (e) => {
       lastTarget = e.target;
       const host = document.querySelector("#webnote-shadow-host");
@@ -16405,7 +16469,7 @@ ${clipMd}` : clipMd;
       } else {
         lastPageRange = null;
       }
-    }, true);
+    }, { capture: true, signal: lifecycleSignal });
     function addHighlight(text) {
       if (!text || !String(text).trim()) return;
       const id = createHighlightId();
@@ -16683,12 +16747,8 @@ ${clipMd}` : clipMd;
             const el = shadow.querySelector(`#note-${note.id}`);
             if (el) {
               el.scrollIntoView({ behavior: "smooth", block: "center" });
-              const titleInp = el.querySelector(".t-inp");
-              if (titleInp) {
-                titleInp.readOnly = false;
-                titleInp.classList.add("is-renaming");
-                titleInp.focus();
-                titleInp.select();
+              if (typeof el._wnStartTitleRename === "function") {
+                el._wnStartTitleRename({ selectAll: true });
               }
             }
           };
@@ -16815,6 +16875,10 @@ ${clipMd}` : clipMd;
     }
     if (chrome?.storage?.onChanged) {
       chrome.storage.onChanged.addListener((changes, area) => {
+        if (!isExtensionContextValid()) {
+          cleanupOnContextInvalidated();
+          return;
+        }
         if (area !== "local") return;
         if (changes.global_notes) {
           syncGlobalNotesFromStorage(changes.global_notes.newValue || []);
@@ -16879,7 +16943,17 @@ ${clipMd}` : clipMd;
     }
     let storageQueue = Promise.resolve();
     function enqueueStorageWrite(task) {
-      storageQueue = storageQueue.then(task).catch((err) => {
+      storageQueue = storageQueue.then(() => {
+        if (!isExtensionContextValid()) {
+          cleanupOnContextInvalidated();
+          return;
+        }
+        return task();
+      }).catch((err) => {
+        if (/Extension context invalidated/i.test(String(err?.message || err || ""))) {
+          cleanupOnContextInvalidated();
+          return;
+        }
         console.warn("[WebNote] Storage write error:", err);
       });
       return storageQueue;
@@ -17365,7 +17439,7 @@ ${clipMd}` : clipMd;
           saveDrawings();
           renderDrawings();
         }
-      }, true);
+      }, { capture: true, signal: lifecycleSignal });
       bar.querySelector(".db-min-icon").onclick = () => {
         if (minIcon.dataset.dragged === "true") {
           minIcon.dataset.dragged = "false";
@@ -17599,7 +17673,7 @@ ${clipMd}` : clipMd;
         });
         dragEl.addEventListener("pointercancel", finishDrag);
         dragEl.addEventListener("lostpointercapture", finishDrag);
-        window.addEventListener("blur", finishDrag);
+        window.addEventListener("blur", finishDrag, { signal: lifecycleSignal });
       };
       setupDrag(fullBar, true);
       setupDrag(minIcon, false);
@@ -17644,8 +17718,8 @@ ${clipMd}` : clipMd;
           }, 0);
         }
       };
-      window.addEventListener("mouseup", onHighlightPointerEnd, true);
-      window.addEventListener("pointerup", onHighlightPointerEnd, true);
+      window.addEventListener("mouseup", onHighlightPointerEnd, { capture: true, signal: lifecycleSignal });
+      window.addEventListener("pointerup", onHighlightPointerEnd, { capture: true, signal: lifecycleSignal });
       const findHighlightAtPoint = (clientX, clientY) => {
         const hits = collectElementsAtPointDeep(clientX, clientY);
         for (const el of hits) {
@@ -17883,7 +17957,7 @@ ${clipMd}` : clipMd;
         drawings.push(d);
         saveDrawings();
         renderDrawings();
-      });
+      }, { signal: lifecycleSignal });
     }
     let pageNotesHidden = false;
     function ensureHighlightHideStyle() {
@@ -17985,9 +18059,24 @@ ${clipMd}` : clipMd;
     let navWatchersBound = false;
     let urlCheckTimer = null;
     function cleanupOnContextInvalidated() {
+      if (contextInvalidated) return;
+      contextInvalidated = true;
       if (urlCheckTimer) {
         clearInterval(urlCheckTimer);
         urlCheckTimer = null;
+      }
+      if (scrollSyncRaf !== null) {
+        try {
+          cancelAnimationFrame(scrollSyncRaf);
+        } catch (_) {
+        }
+        scrollSyncRaf = null;
+      }
+      restoreHlTimers.forEach((tid) => clearTimeout(tid));
+      restoreHlTimers = [];
+      if (hlKeepAliveDebounce) {
+        clearTimeout(hlKeepAliveDebounce);
+        hlKeepAliveDebounce = null;
       }
       if (hostObserver) {
         try {
@@ -17996,7 +18085,29 @@ ${clipMd}` : clipMd;
         }
         hostObserver = null;
       }
+      if (hlKeepAliveObserver) {
+        try {
+          hlKeepAliveObserver.disconnect();
+        } catch (_) {
+        }
+        hlKeepAliveObserver = null;
+      }
+      try {
+        endOnboardingTour({ markDone: false, keepDemoNote: false });
+      } catch (_) {
+      }
+      if (shadow) {
+        shadow.querySelectorAll(".webnote-sticky").forEach(destroyNoteElement);
+      }
+      const ownedHost = document.querySelector(`#webnote-shadow-host[data-wn-instance="${WN_INSTANCE_ID2}"]`);
+      if (ownedHost) ownedHost.remove();
+      shadow = null;
       scrollContainerCache.clear();
+      try {
+        lifecycleAbort.abort();
+      } catch (_) {
+      }
+      window.hasWebNoteInjected = false;
     }
     function checkUrlChange() {
       if (!chrome?.runtime?.id) {
@@ -18023,6 +18134,10 @@ ${clipMd}` : clipMd;
       updateBadge();
     }
     async function refreshFromStorage() {
+      if (!isExtensionContextValid()) {
+        cleanupOnContextInvalidated();
+        return;
+      }
       if (!initDone) return;
       try {
         ensureHostAttached();
@@ -18061,19 +18176,19 @@ ${clipMd}` : clipMd;
     function initNavigationWatchers() {
       if (navWatchersBound) return;
       navWatchersBound = true;
-      window.addEventListener("popstate", checkUrlChange);
-      window.addEventListener("hashchange", checkUrlChange);
-      window.addEventListener("pageshow", refreshFromStorage);
+      window.addEventListener("popstate", checkUrlChange, { signal: lifecycleSignal });
+      window.addEventListener("hashchange", checkUrlChange, { signal: lifecycleSignal });
+      window.addEventListener("pageshow", refreshFromStorage, { signal: lifecycleSignal });
       document.addEventListener("prerenderingchange", () => {
         handleWindowResize();
         refreshFromStorage();
-      });
+      }, { signal: lifecycleSignal });
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") {
           refreshFromStorage();
           refreshBoundCommands();
         }
-      });
+      }, { signal: lifecycleSignal });
       if (urlCheckTimer) clearInterval(urlCheckTimer);
       urlCheckTimer = setInterval(checkUrlChange, 1e3);
     }

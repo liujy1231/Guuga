@@ -503,6 +503,26 @@ nav {
   font-weight: 600;
   color: var(--accent);
 }
+.cmd-chip.is-unbound {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+.cmd-chip.is-unbound .cmd-key {
+  color: #b45309;
+}
+.cmd-chip.is-conflict {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+.cmd-chip.is-conflict .cmd-key {
+  color: #b91c1c;
+}
+.cmd-warn {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #b91c1c;
+}
 
 /* Toggle Switch — Calm Slate */
 .switch {

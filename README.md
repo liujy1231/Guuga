@@ -4,6 +4,8 @@
 
 **v1.0.0 · Chrome / Edge（Manifest V3）· 100% 本地存储**
 
+**下载链接**：https://github.com/liujy1231/Guuga/releases/tag/v1.0.0
+
 在任意网页上记便签、摘公式、截视频画面、画重点，并同步至 Obsidian 笔记库。
 **没有账号，没有云端，没有追踪**——所有数据始终留在你的设备上。
 

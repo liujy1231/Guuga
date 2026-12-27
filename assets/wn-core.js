@@ -9,9 +9,11 @@
   // src/shared/url-rules.mjs
   var url_rules_exports = {};
   __export(url_rules_exports, {
+    analyzeBoundCommands: () => analyzeBoundCommands,
     buildVideoTimestampUrl: () => buildVideoTimestampUrl,
     formatVideoTimestamp: () => formatVideoTimestamp,
     getBrowserShortcutsUrl: () => getBrowserShortcutsUrl,
+    isRestrictedPdfDocumentMeta: () => isRestrictedPdfDocumentMeta,
     isRestrictedUrl: () => isRestrictedUrl,
     normUrl: () => normUrl,
     stripVideoTimeParam: () => stripVideoTimeParam
@@ -33,7 +35,7 @@
   }
   function isRestrictedUrl(url) {
     if (!url) return true;
-    if (/^(chrome|edge|extension|about|chrome-extension|ms-browser-extension|devtools|view-source|chrome-search|edge-search|read):/i.test(url)) {
+    if (/^(chrome|edge|extension|about|chrome-extension|ms-browser-extension|edge-extension|devtools|view-source|chrome-search|edge-search|read):/i.test(url)) {
       return true;
     }
     if (/^https?:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore|microsoftedge\.microsoft\.com\/addons|addons\.mozilla\.org|ntp\.msn\.com)/i.test(url)) {
@@ -83,6 +85,59 @@
   }
   function getBrowserShortcutsUrl(userAgent = "") {
     return /\bEdg\//i.test(String(userAgent || "")) ? "edge://extensions/shortcuts" : "chrome://extensions/shortcuts";
+  }
+  function isRestrictedPdfDocumentMeta({
+    contentType = "",
+    bodyChildCount = 0,
+    firstChildTag = "",
+    firstChildType = ""
+  } = {}) {
+    const ct = String(contentType || "").split(";")[0].trim().toLowerCase();
+    if (ct === "application/pdf") return true;
+    const tag = String(firstChildTag || "").toUpperCase();
+    const embedType = String(firstChildType || "").split(";")[0].trim().toLowerCase();
+    return Number(bodyChildCount) === 1 && tag === "EMBED" && embedType === "application/pdf";
+  }
+  function analyzeBoundCommands(commands, expectedOrder = ["new-focus-note", "clip-to-note", "video-screenshot"]) {
+    const list = Array.isArray(commands) ? commands : [];
+    const byName = /* @__PURE__ */ new Map();
+    for (const c of list) {
+      if (c?.name) byName.set(c.name, c);
+    }
+    const names = Array.isArray(expectedOrder) && expectedOrder.length ? expectedOrder.filter((name) => byName.has(name)) : Array.from(byName.keys());
+    const sigCounts = /* @__PURE__ */ new Map();
+    const sigDisplay = /* @__PURE__ */ new Map();
+    const rawEntries = names.map((name) => {
+      const c = byName.get(name);
+      const shortcut = String(c?.shortcut || "").trim();
+      const sig = shortcut ? shortcut.toLowerCase().replace(/\s+/g, "") : "";
+      if (sig) {
+        sigCounts.set(sig, (sigCounts.get(sig) || 0) + 1);
+        if (!sigDisplay.has(sig)) sigDisplay.set(sig, shortcut);
+      }
+      return {
+        name,
+        description: String(c?.description || ""),
+        shortcut,
+        sig
+      };
+    });
+    const duplicateShortcuts = [];
+    for (const [sig, count] of sigCounts.entries()) {
+      if (count > 1) duplicateShortcuts.push(sigDisplay.get(sig));
+    }
+    const entries = rawEntries.map(({ sig, ...rest }) => ({
+      ...rest,
+      isUnbound: !rest.shortcut,
+      isDuplicate: !!(sig && sigCounts.get(sig) > 1)
+    }));
+    const unboundNames = entries.filter((e) => e.isUnbound).map((e) => e.name);
+    return {
+      entries,
+      unboundNames,
+      duplicateShortcuts,
+      hasIssues: unboundNames.length > 0 || duplicateShortcuts.length > 0
+    };
   }
 
   // src/shared/table-core.mjs
@@ -2205,7 +2260,9 @@ ${part.content}`;
       "dash.shortcutsTitle": "快捷键",
       "dash.chromeCmdTitle": "浏览器全局快捷键",
       "dash.chromeCmdLoading": "正在读取快捷键绑定…",
-      "dash.chromeCmdDesc": "智能摘录、鼠标处新建无上栏便签、视频截帧均在浏览器扩展快捷键页统一修改或清空；网页、便签编辑区、侧边栏全局生效。",
+      "dash.chromeCmdDesc": "智能摘录、鼠标处新建无上栏便签、视频截帧均在浏览器扩展快捷键页统一修改或清空；若设置与其他命令/扩展重复，浏览器通常会静默覆盖原绑定或使冲突项留空，返回本页会自动刷新状态。",
+      "dash.chromeCmdUnboundWarn": "部分快捷键当前未绑定（可能与其他扩展冲突被跳过，或在浏览器快捷键页被覆盖清空），请点右侧重新设置。",
+      "dash.chromeCmdDuplicateWarn": "检测到重复快捷键：{keys}，请前往浏览器快捷键页分别设置。",
       "dash.chromeCmdOpenBtn": "去修改快捷键",
       "dash.chromeCmdEmpty": "已注册命令，点击右侧去修改。",
       "dash.chromeCmdFallback": "请在 {url} 中修改快捷键。",
@@ -2363,7 +2420,9 @@ ${part.content}`;
       "dash.shortcutsTitle": "Shortcuts",
       "dash.chromeCmdTitle": "Browser Global Shortcuts",
       "dash.chromeCmdLoading": "Reading shortcut bindings…",
-      "dash.chromeCmdDesc": "Edit or clear smart clip, quick note at cursor, and video screenshot shortcuts on the browser extensions shortcuts page.",
+      "dash.chromeCmdDesc": "Edit or clear smart clip, quick note at cursor, and video screenshot shortcuts on the browser extensions shortcuts page. Duplicate bindings silently overwrite the previous command or leave conflicting defaults unbound; returning here refreshes status automatically.",
+      "dash.chromeCmdUnboundWarn": "Some shortcuts are currently unbound (skipped due to an extension conflict or cleared on the shortcuts page). Click Edit Shortcuts to set them.",
+      "dash.chromeCmdDuplicateWarn": "Duplicate shortcut detected: {keys}. Please assign distinct keys on the browser shortcuts page.",
       "dash.chromeCmdOpenBtn": "Edit Shortcuts",
       "dash.chromeCmdEmpty": "Commands registered. Click right to customize.",
       "dash.chromeCmdFallback": "Change shortcuts at {url}.",

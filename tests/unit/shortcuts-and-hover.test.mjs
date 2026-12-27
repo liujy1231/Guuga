@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { createAnnotationUndoController } from '../../src/content/annotation-history.js';
+import { analyzeBoundCommands } from '../../src/shared/url-rules.mjs';
+import { t as sharedT } from '../../src/shared/i18n.mjs';
 
 function loadBackgroundHarness(initialStorage = {}) {
   const storage = { ...initialStorage };
@@ -178,10 +181,13 @@ test('src/content/index.js title rename exits cleanly on blur, window blur, visi
   const doc = { ...mk(docL), visibilityState: 'visible' };
   const win = { ...mk(winL), getSelection: () => ({ removeAllRanges() {} }) };
   let saves = 0;
+  let selectedCount = 0;
+  titleInp.select = () => { selectedCount++; };
+  const el = { isConnected: true };
 
   vm.runInNewContext(m[0], {
     q: (sel) => (sel === '.t-inp' ? titleInp : null),
-    el: { isConnected: true },
+    el,
     note,
     document: doc,
     window: win,
@@ -216,6 +222,26 @@ test('src/content/index.js title rename exits cleanly on blur, window blur, visi
   emit(docL, 'pointerdown', { target: {}, composedPath: () => [{}] });
   assert.equal(titleInp.readOnly, true);
   assert.equal(saves, 3);
+
+  // Case 4: sidebar entry via _wnStartTitleRename({ selectAll: true }) attaches full blur/outside protection
+  assert.equal(typeof el._wnStartTitleRename, 'function');
+  el._wnStartTitleRename({ selectAll: true });
+  assert.equal(titleInp.readOnly, false);
+  assert.equal(selectedCount, 1);
+  assert.equal((winL.get('blur') || []).length, 1);
+  assert.equal((docL.get('visibilitychange') || []).length, 1);
+  assert.equal((docL.get('pointerdown') || []).length, 1);
+  titleInp.value = 'Sidebar Renamed';
+  emit(winL, 'blur');
+  assert.equal(titleInp.readOnly, true);
+  assert.equal(note.title, 'Sidebar Renamed');
+  assert.equal((docL.get('pointerdown') || []).length, 0);
+  assert.equal(saves, 4);
+
+  const sidebarEdit = src.match(/item\.querySelector\('\.edit'\)\.onclick\s*=\s*\(e\)\s*=>\s*\{[\s\S]*?\n      \};/);
+  assert.ok(sidebarEdit, 'sidebar .edit handler must exist');
+  assert.match(sidebarEdit[0], /el\._wnStartTitleRename\(\{\s*selectAll:\s*true\s*\}\)/);
+  assert.doesNotMatch(sidebarEdit[0], /titleInp\.readOnly\s*=\s*false/);
 });
 
 test('src/content/index.js drag() uses lazy pointer capture and releases on pointercancel/blur', () => {
@@ -294,4 +320,186 @@ test('src/content/index.js drag() uses lazy pointer capture and releases on poin
   emit(winListeners, 'blur', {});
   assert.deepEqual(releases, [2, 3]);
   assert.equal(saved, 2);
+});
+
+test('background sendMessageWithRetry treats restricted PDF response as immediate fallback without retrying', async () => {
+  const bgSrc = fs.readFileSync('background.js', 'utf8');
+  let sendCalls = 0;
+  let injectCalls = 0;
+  let actionClicked = null;
+  let popupCalls = [];
+  const chrome = {
+    action: {
+      setPopup: async (arg) => { popupCalls.push(arg); },
+      openPopup: async () => {},
+      setBadgeText: async () => {},
+      onClicked: { addListener: (fn) => { actionClicked = fn; } },
+    },
+    tabs: {
+      query: async () => [],
+      sendMessage: async () => {
+        sendCalls++;
+        return { ok: false, restricted: true };
+      },
+      onActivated: { addListener: () => {} },
+      onUpdated: { addListener: () => {} },
+      onReplaced: { addListener: () => {} },
+    },
+    contextMenus: { removeAll: (cb) => cb && cb(), create: () => {}, onClicked: { addListener: () => {} } },
+    commands: { onCommand: { addListener: () => {} }, getAll: async () => [] },
+    runtime: {
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onMessage: { addListener: () => {} },
+      openOptionsPage: () => {},
+      getURL: (p) => `chrome-extension://test/${p}`,
+    },
+    scripting: {
+      executeScript: async () => { injectCalls++; },
+    },
+    storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
+  };
+  const sandbox = {
+    chrome, console, navigator: { userAgent: 'Edg/131.0' }, setTimeout, clearTimeout, Promise, Set, Map, Math, Object, Array, Number, String, Boolean, Blob, Uint8Array,
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    globalThis: null,
+    importScripts: (relPath) => vm.runInContext(fs.readFileSync(relPath, 'utf8'), ctx, { filename: relPath }),
+  };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(bgSrc, ctx, { filename: 'background.js' });
+
+  await actionClicked({ id: 42, url: 'https://example.com/view-doc' });
+  assert.equal(sendCalls, 1);
+  assert.equal(injectCalls, 0);
+  assert.equal(popupCalls[0]?.tabId, 42);
+  assert.equal(popupCalls[0]?.popup, 'popup.html');
+});
+
+test('src/content/index.js lifecycle cleanup, CSS cache buster, and PDF document guard are wired', () => {
+  const src = fs.readFileSync('src/content/index.js', 'utf8');
+  assert.match(src, /isRestrictedPdfDocumentMeta\(\{/);
+  assert.match(src, /reply\(\{\s*ok:\s*false,\s*restricted:\s*true\s*\}\)/);
+  assert.match(src, /const lifecycleAbort = new AbortController\(\);/);
+  assert.match(src, /annotationHistory\.bindHostOwnershipRelease\(lifecycleSignal\)/);
+  assert.match(src, /content\.css.*&b=\$\{encodeURIComponent\(WN_INSTANCE_ID\)\}/);
+
+  const fnMatch = src.match(/function cleanupOnContextInvalidated\(\) \{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'cleanupOnContextInvalidated() must exist');
+  const clearedTimers = [];
+  const disconnected = [];
+  const destroyed = [];
+  const removedHosts = [];
+  let aborted = false;
+  let endedTour = 0;
+  let cancelledRaf = null;
+  const sandbox = {
+    contextInvalidated: false,
+    urlCheckTimer: 11,
+    scrollSyncRaf: 22,
+    restoreHlTimers: [33, 44],
+    hlKeepAliveDebounce: 55,
+    hostObserver: { disconnect: () => disconnected.push('host') },
+    hlKeepAliveObserver: { disconnect: () => disconnected.push('hl') },
+    shadow: { querySelectorAll: () => [{ id: 'note-1' }] },
+    WN_INSTANCE_ID: 'inst-99',
+    document: {
+      querySelector: (sel) => {
+        if (sel === '#webnote-shadow-host[data-wn-instance="inst-99"]') {
+          return { remove: () => removedHosts.push(sel) };
+        }
+        return null;
+      },
+    },
+    window: { hasWebNoteInjected: true },
+    scrollContainerCache: new Map([['k', 'v']]),
+    lifecycleAbort: { abort: () => { aborted = true; } },
+    clearInterval: (id) => clearedTimers.push(id),
+    clearTimeout: (id) => clearedTimers.push(id),
+    cancelAnimationFrame: (id) => { cancelledRaf = id; },
+    endOnboardingTour: () => { endedTour++; },
+    destroyNoteElement: (el) => destroyed.push(el.id),
+  };
+  vm.runInNewContext(`${fnMatch[0]}; cleanupOnContextInvalidated(); cleanupOnContextInvalidated();`, sandbox);
+  assert.deepEqual(clearedTimers, [11, 33, 44, 55]);
+  assert.equal(cancelledRaf, 22);
+  assert.deepEqual(disconnected, ['host', 'hl']);
+  assert.equal(endedTour, 1);
+  assert.deepEqual(destroyed, ['note-1']);
+  assert.deepEqual(removedHosts, ['#webnote-shadow-host[data-wn-instance="inst-99"]']);
+  assert.equal(sandbox.shadow, null);
+  assert.equal(sandbox.scrollContainerCache.size, 0);
+  assert.equal(aborted, true);
+  assert.equal(sandbox.window.hasWebNoteInjected, false);
+});
+
+test('annotationHistory.bindHostOwnershipRelease(signal) removes pointerdown listener on abort', () => {
+  const prevDoc = globalThis.document;
+  const listeners = new Map();
+  globalThis.document = {
+    addEventListener: (type, fn, opts) => {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+      if (opts && typeof opts === 'object' && opts.signal) {
+        opts.signal.addEventListener('abort', () => {
+          listeners.set(type, (listeners.get(type) || []).filter((f) => f !== fn));
+        }, { once: true });
+      }
+    },
+    querySelector: () => null,
+  };
+  try {
+    const ctrl = createAnnotationUndoController({
+      getCurrentUrl: () => 'https://example.com',
+      getDrawings: () => [],
+      setDrawings: () => {},
+      getHighlights: () => [],
+      setHighlights: () => {},
+      normUrl: (u) => u,
+      clearSelection: () => {},
+      saveDrawings: () => {},
+      renderDrawings: () => {},
+      saveHighlights: () => {},
+      queryAllHighlightEls: () => [],
+      paintMissingPageHighlights: () => {},
+      syncHighlightKeepAliveObserver: () => {},
+      getActiveTool: () => 'cursor',
+      getSelectedDrawingId: () => null,
+    });
+    const ac = new AbortController();
+    ctrl.bindHostOwnershipRelease(ac.signal);
+    assert.equal((listeners.get('pointerdown') || []).length, 1);
+    ac.abort();
+    assert.equal((listeners.get('pointerdown') || []).length, 0);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('dashboard.js loadChromeCommandsStatus highlights unbound and duplicate shortcuts with warning text', async () => {
+  const js = fs.readFileSync('dashboard.js', 'utf8');
+  const fnMatch = js.match(/async function loadChromeCommandsStatus\(\) \{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'loadChromeCommandsStatus() must exist');
+  const statusEl = { innerHTML: '', textContent: '' };
+  const commands = [
+    { name: 'new-focus-note', shortcut: 'Alt+Shift+E', description: 'Focus' },
+    { name: 'clip-to-note', shortcut: 'Alt+Shift+E', description: 'Clip' },
+    { name: 'video-screenshot', shortcut: '', description: 'Video' },
+  ];
+  const sandbox = {
+    document: { getElementById: (id) => (id === 'chrome-cmd-status' ? statusEl : null) },
+    chrome: { commands: { getAll: async () => commands } },
+    currentLocale: 'zh-CN',
+    t: sharedT,
+    analyzeBoundCommands,
+    escapeHtml: (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+    getBrowserShortcutsUrl: () => 'edge://extensions/shortcuts',
+  };
+  await vm.runInNewContext(`${fnMatch[0]}; loadChromeCommandsStatus();`, sandbox);
+  assert.match(statusEl.innerHTML, /class="cmd-chip is-conflict"/);
+  assert.match(statusEl.innerHTML, /class="cmd-chip is-unbound"/);
+  assert.match(statusEl.innerHTML, /class="cmd-warn"/);
+  assert.match(statusEl.innerHTML, /Alt\+Shift\+E/);
+  assert.match(statusEl.innerHTML, /未绑定/);
 });

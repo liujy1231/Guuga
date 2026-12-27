@@ -9,6 +9,7 @@ let vaultDirHandle = null;
 
 const {
   getBrowserShortcutsUrl: resolveShortcutsUrl,
+  analyzeBoundCommands,
   normalizeMarkdownMathForObsidian,
   isAssetUri,
   rewriteAssetUrisForCopy,
@@ -375,21 +376,20 @@ function updateObsidianUI() {
 
 async function loadChromeCommandsStatus() {
   const statusEl = document.getElementById('chrome-cmd-status');
-  const CMD_LABELS = {
-    'new-focus-note': t(currentLocale, 'dash.cmdNewFocusNote'),
-    'clip-to-note': t(currentLocale, 'dash.cmdClipToNote'),
-    'video-screenshot': t(currentLocale, 'dash.cmdVideoScreenshot'),
-  };
+  const CMD_LABELS = { 'new-focus-note': t(currentLocale, 'dash.cmdNewFocusNote'), 'clip-to-note': t(currentLocale, 'dash.cmdClipToNote'), 'video-screenshot': t(currentLocale, 'dash.cmdVideoScreenshot') };
   const unboundLabel = t(currentLocale, 'dash.cmdUnbound');
-  const order = ['new-focus-note', 'clip-to-note', 'video-screenshot'];
   try {
     const cmds = await chrome.commands.getAll();
-    const byName = new Map(cmds.map(c => [c.name, c]));
-    const items = order.filter(name => byName.has(name)).map(name => {
-      const c = byName.get(name);
-      return `<span class="cmd-chip"><span>${escapeHtml(CMD_LABELS[name] || c.description || name)}</span><span class="cmd-key">${escapeHtml(c.shortcut || unboundLabel)}</span></span>`;
+    const { entries, unboundNames, duplicateShortcuts } = analyzeBoundCommands(cmds, ['new-focus-note', 'clip-to-note', 'video-screenshot']);
+    const items = entries.map((c) => {
+      const cls = c.isDuplicate ? ' is-conflict' : (c.isUnbound ? ' is-unbound' : '');
+      return `<span class="cmd-chip${cls}"><span>${escapeHtml(CMD_LABELS[c.name] || c.description || c.name)}</span><span class="cmd-key">${escapeHtml(c.shortcut || unboundLabel)}</span></span>`;
     });
-    statusEl.innerHTML = items.length ? `<div class="cmd-list">${items.join('')}</div>` : escapeHtml(t(currentLocale, 'dash.chromeCmdEmpty'));
+    const warns = [
+      duplicateShortcuts.length ? `<div class="cmd-warn">${escapeHtml(t(currentLocale, 'dash.chromeCmdDuplicateWarn', { keys: duplicateShortcuts.join(', ') }))}</div>` : '',
+      unboundNames.length ? `<div class="cmd-warn">${escapeHtml(t(currentLocale, 'dash.chromeCmdUnboundWarn'))}</div>` : '',
+    ].join('');
+    statusEl.innerHTML = items.length ? `<div class="cmd-list">${items.join('')}</div>${warns}` : escapeHtml(t(currentLocale, 'dash.chromeCmdEmpty'));
   } catch (_) {
     statusEl.textContent = t(currentLocale, 'dash.chromeCmdFallback', { url: getBrowserShortcutsUrl() });
   }

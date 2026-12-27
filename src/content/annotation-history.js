@@ -314,14 +314,14 @@ export function createAnnotationUndoController({
     return false;
   }
 
-  function bindHostOwnershipRelease() {
+  function bindHostOwnershipRelease(signal = null) {
     document.addEventListener('pointerdown', (e) => {
       if (getActiveTool() !== 'cursor') return;
       const host = document.querySelector('#webnote-shadow-host');
       const path = e.composedPath ? e.composedPath() : [e.target];
       if (host && path.some(n => n === host)) return;
       history.releaseOwnership();
-    }, true);
+    }, signal ? { capture: true, signal } : true);
   }
 
   return {

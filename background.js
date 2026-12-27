@@ -81,8 +81,8 @@ chrome.storage?.onChanged?.addListener?.((c, a) => { if (a === 'local' && c?.uiL
 
 async function sendMessageWithRetry(tabId, msg) {
   try {
-    await chrome.tabs.sendMessage(tabId, msg);
-    return true;
+    const res = await chrome.tabs.sendMessage(tabId, msg);
+    return !res?.restricted;
   } catch (_) {
     try {
       await chrome.scripting.executeScript({ target: { tabId }, files: ['assets/wn-render.js', 'content.js'] });
@@ -92,8 +92,8 @@ async function sendMessageWithRetry(tabId, msg) {
     for (const delay of [100, 250, 500]) {
       await new Promise(r => setTimeout(r, delay));
       try {
-        await chrome.tabs.sendMessage(tabId, msg);
-        return true;
+        const res = await chrome.tabs.sendMessage(tabId, msg);
+        return !res?.restricted;
       } catch (_) {}
     }
     return false;

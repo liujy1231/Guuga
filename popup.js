@@ -141,7 +141,7 @@ async function initPopup() {
       return;
     }
     const res = await sendToActiveTab({ action: 'GET_NOTES_VISIBILITY' });
-    if (!res) {
+    if (!res || res.restricted) {
       disablePageActions();
       return;
     }
