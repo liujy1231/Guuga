@@ -1,7 +1,8 @@
 // Video Learning Screenshot Module (multi-source picker, auto-pause, timestamp jump-back)
-import { formatVideoTimestamp, buildVideoTimestampUrl, stripVideoTimeParam } from './parsers.js';
+import { formatVideoTimestamp, buildVideoTimestampUrl, stripVideoTimeParam, extractVideoTimestampFromUrl } from './parsers.js';
 import { t } from './state.js';
 import { storeImageDataUrl } from './asset-client.js';
+import { computeVisualViewportCrop, cropCapturedDataUrl, hideOverlappingShadowElements } from './screenshot-overlay.js';
 
 export function createVideoModule(deps) {
   const {
@@ -16,6 +17,7 @@ export function createVideoModule(deps) {
   } = deps;
 
   const safeNonNeg = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : 0; };
+  const clampSeekTarget = (sec, dur) => { const d = Number(dur); return Number.isFinite(d) && d > 0 ? Math.min(sec, d) : sec; };
   const safeViewport = () => ({
     vw: Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1280,
     vh: Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 720,
@@ -37,7 +39,7 @@ export function createVideoModule(deps) {
     const u = parseSafeUrl(stripped);
     if (!u) return stripped;
     u.searchParams.sort();
-    return u.toString().replace(/\/$/, '');
+    return u.hash ? u.toString() : u.toString().replace(/\/$/, '');
   }
 
   function isSameVideoPageUrl(href) {
@@ -78,7 +80,7 @@ export function createVideoModule(deps) {
         kind: 'video', el: v, inShadow, shadowHostHint, rect: r,
         width: Math.round(r.width), height: Math.round(r.height),
         videoWidth: Number(v.videoWidth) || 0, videoHeight: Number(v.videoHeight) || 0,
-        currentTime: safeNonNeg(v.currentTime), paused: !!v.paused,
+        currentTime: safeNonNeg(v.currentTime), duration: Number(v.duration), paused: !!v.paused,
         readyState: Number(v.readyState) || 0,
         label: inShadow ? t('video.srcShadow') : t('video.srcPage'),
       });
@@ -119,7 +121,7 @@ export function createVideoModule(deps) {
             width: Math.round(r.width), height: Math.round(r.height),
             videoWidth: Number(f.videoWidth) || Math.round(r.width),
             videoHeight: Number(f.videoHeight) || Math.round(r.height),
-            currentTime: safeNonNeg(f.currentTime), paused: !!f.paused,
+            currentTime: safeNonNeg(f.currentTime), duration: safeNonNeg(f.duration), paused: !!f.paused,
             readyState: Number(f.readyState) || 0, label: t('video.srcIframe'),
           });
         }
@@ -329,33 +331,20 @@ export function createVideoModule(deps) {
   }
 
   async function captureVisibleRegionFallback(rect) {
-    if (!rect || ![rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite)) return null;
-    const winW = Math.floor(Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : rect.right);
-    const winH = Math.floor(Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : rect.bottom);
-    const vx = Math.max(0, Math.round(rect.left));
-    const vy = Math.max(0, Math.round(rect.top));
-    const vw = Math.min(winW, Math.round(rect.right)) - vx;
-    const vh = Math.min(winH, Math.round(rect.bottom)) - vy;
-    if (vw < 10 || vh < 10) return null;
-    const rawDpr = Number(window.devicePixelRatio);
-    const dpr = Number.isFinite(rawDpr) && rawDpr > 0 ? Math.min(4, Math.max(0.5, rawDpr)) : 1;
-
-    const host = document.querySelector('#webnote-shadow-host');
-    const prevVis = host ? host.style.visibility : '';
-    if (host) host.style.visibility = 'hidden';
-    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    try {
-      const res = await chrome.runtime.sendMessage({ action: 'CAPTURE_VISIBLE', crop: { x: vx, y: vy, w: vw, h: vh, dpr } });
-      if (!res?.dataUrl) return null;
-      try {
-        const blob = await (await fetch(res.dataUrl)).blob();
-        return await compressImageBlob(blob, 1200, 0.85);
-      } catch (_) { return res.dataUrl; }
-    } catch (_) {
-      return null;
-    } finally {
-      if (host) host.style.visibility = prevVis;
+    const geo = computeVisualViewportCrop(rect);
+    if (!geo) return null;
+    const { crop, viewport, layoutRect } = geo;
+    const guard = hideOverlappingShadowElements(st.shadow, layoutRect);
+    if (guard.count > 0) await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    let res = null;
+    try { res = await chrome.runtime.sendMessage({ action: 'CAPTURE_VISIBLE', crop, viewport }); }
+    catch (_) { return null; }
+    finally { guard.restore(); }
+    if (!res?.dataUrl) return null;
+    if (res.cropped === false) {
+      return await cropCapturedDataUrl(res.dataUrl, crop, viewport, { maxWidth: 1200, mime: 'image/jpeg', quality: 0.85 });
     }
+    try { return await compressImageBlob(await (await fetch(res.dataUrl)).blob(), 1200, 0.85); } catch (_) { return res.dataUrl; }
   }
 
   async function captureFromVideoSource(source) {
@@ -378,6 +367,7 @@ export function createVideoModule(deps) {
   }
 
   async function triggerVideoScreenshot({ forcePicker = false } = {}) {
+    cancelPendingAutoSeek();
     const sources = await collectAllVideoSources();
     if (!sources.length) { showToast(t('video.toastNoSource')); return; }
     const chosen = await resolveTargetVideoSource(sources, forcePicker);
@@ -416,15 +406,112 @@ export function createVideoModule(deps) {
     catch (_) { return false; }
   }
 
+  async function seekVideoSource(src, sec, { guard = () => true, lock = true } = {}) {
+    if (!src) return { ok: false, target: sec };
+    const target = clampSeekTarget(sec, src.kind === 'video' ? src.el?.duration : src.duration);
+    if (src.kind === 'video' && src.el) {
+      src.el.currentTime = target;
+      playSafe(src.el);
+      if (lock) st.lockedVideoState = { kind: 'video', el: src.el };
+      return { ok: true, target };
+    }
+    if (src.kind === 'iframe' && typeof src.frameId === 'number') {
+      const ok = await trySeekIframe(src.frameId, target);
+      if (!ok || !guard()) return { ok: false, target };
+      if (lock) st.lockedVideoState = { kind: 'iframe', iframeEl: src.iframeEl, frameId: src.frameId, frameUrl: src.frameUrl };
+      return { ok: true, target };
+    }
+    return { ok: false, target };
+  }
+
+  let autoSeekGen = 0;
+  let autoSeekTimer = 0;
+  let autoSeekCleanup = null;
+  let activeAutoSeekHref = '';
+  let lastHandledAutoSeekHref = '';
+
+  function cancelPendingAutoSeek() {
+    autoSeekGen++;
+    if (autoSeekTimer) { clearTimeout(autoSeekTimer); autoSeekTimer = 0; }
+    if (autoSeekCleanup) { const fn = autoSeekCleanup; autoSeekCleanup = null; fn(); }
+    activeAutoSeekHref = '';
+  }
+
+  function applyPendingUrlTimestampSeek({ timeoutMs = 12000, intervalMs = 250 } = {}) {
+    const href = location.href;
+    const sec = extractVideoTimestampFromUrl(href);
+    if (sec === null) { lastHandledAutoSeekHref = ''; cancelPendingAutoSeek(); return Promise.resolve(false); }
+    if (href === lastHandledAutoSeekHref || href === activeAutoSeekHref) return Promise.resolve(false);
+    cancelPendingAutoSeek();
+    const gen = ++autoSeekGen;
+    activeAutoSeekHref = href;
+    const startedAt = Date.now();
+    const boundMetaEls = new Map();
+    return new Promise((resolve) => {
+      let settled = false;
+      const isCurrent = () => !settled && gen === autoSeekGen && location.href === href;
+      const finish = (ok, markHandled = false) => {
+        if (settled) return;
+        settled = true;
+        for (const [el, h] of boundMetaEls) el.removeEventListener('loadedmetadata', h);
+        boundMetaEls.clear();
+        if (gen === autoSeekGen) {
+          if (autoSeekTimer) { clearTimeout(autoSeekTimer); autoSeekTimer = 0; }
+          autoSeekCleanup = null;
+          activeAutoSeekHref = '';
+          if (markHandled) lastHandledAutoSeekHref = href;
+        }
+        resolve(ok);
+      };
+      autoSeekCleanup = () => finish(false, false);
+
+      const attempt = async () => {
+        if (!isCurrent()) { finish(false, false); return; }
+        const sources = await collectAllVideoSources();
+        if (!isCurrent()) { finish(false, false); return; }
+        const ready = sources.filter(s => s.readyState >= 1 && (s.kind !== 'video' || isLiveMediaEl(s.el)));
+        if (ready.length > 0) {
+          const pref = getPref();
+          const best = (pref && matchVideoByFingerprint(ready, pref)) || ready[0];
+          const res = await seekVideoSource(best, sec, { guard: isCurrent });
+          if (!isCurrent()) { finish(false, false); return; }
+          if (res.ok) {
+            finish(true, true);
+            showToast(t('video.toastJumped', { ts: formatVideoTimestamp(res.target) }));
+            return;
+          }
+        }
+        for (const s of sources) {
+          if (s.kind === 'video' && isLiveMediaEl(s.el) && s.readyState === 0 && !boundMetaEls.has(s.el)) {
+            const onMeta = () => {
+              boundMetaEls.delete(s.el);
+              if (!isCurrent()) return;
+              if (autoSeekTimer) { clearTimeout(autoSeekTimer); autoSeekTimer = 0; }
+              attempt();
+            };
+            boundMetaEls.set(s.el, onMeta);
+            s.el.addEventListener('loadedmetadata', onMeta, { once: true });
+          }
+        }
+        if (Date.now() - startedAt >= timeoutMs) { finish(false, true); return; }
+        autoSeekTimer = setTimeout(attempt, intervalMs);
+      };
+      attempt();
+    });
+  }
+
   async function seekLockedOrBestVideo(seconds) {
+    cancelPendingAutoSeek();
     const sec = safeNonNeg(seconds);
     const ts = formatVideoTimestamp(sec);
     const locked = st.lockedVideoState;
     if (locked?.kind === 'video') {
-      if (isLiveMediaEl(locked.el)) { locked.el.currentTime = sec; playSafe(locked.el); showToast(t('video.toastJumped', { ts })); return true; }
+      if (isLiveMediaEl(locked.el) && (await seekVideoSource(locked, sec, { lock: false })).ok) {
+        showToast(t('video.toastJumped', { ts })); return true;
+      }
       st.lockedVideoState = null;
     } else if (locked?.kind === 'iframe') {
-      if ((!locked.iframeEl || isLiveMediaEl(locked.iframeEl)) && typeof locked.frameId === 'number' && await trySeekIframe(locked.frameId, sec)) {
+      if ((!locked.iframeEl || isLiveMediaEl(locked.iframeEl)) && (await seekVideoSource(locked, sec, { lock: false })).ok) {
         showToast(t('video.toastJumped', { ts })); return true;
       }
       st.lockedVideoState = null;
@@ -433,17 +520,8 @@ export function createVideoModule(deps) {
     if (!sources.length) return false;
     const pref = getPref();
     const best = (pref && matchVideoByFingerprint(sources, pref)) || sources[0];
-    if (best.kind === 'video' && best.el) {
-      best.el.currentTime = sec;
-      playSafe(best.el);
-      st.lockedVideoState = { kind: 'video', el: best.el };
-      showToast(t('video.toastJumped', { ts }));
-      return true;
-    }
-    if (best.kind === 'iframe' && typeof best.frameId === 'number' && await trySeekIframe(best.frameId, sec)) {
-      st.lockedVideoState = { kind: 'iframe', iframeEl: best.iframeEl, frameId: best.frameId, frameUrl: best.frameUrl };
-      showToast(t('video.toastJumped', { ts }));
-      return true;
+    if ((await seekVideoSource(best, sec)).ok) {
+      showToast(t('video.toastJumped', { ts })); return true;
     }
     return false;
   }
@@ -459,5 +537,5 @@ export function createVideoModule(deps) {
     return true;
   }
 
-  return { isSameVideoPageUrl, triggerVideoScreenshot, seekLockedOrBestVideo, handleTimestampLinkClick };
+  return { isSameVideoPageUrl, triggerVideoScreenshot, seekLockedOrBestVideo, handleTimestampLinkClick, applyPendingUrlTimestampSeek, cancelPendingAutoSeek };
 }

@@ -24,7 +24,7 @@ Sticky notes, clean math clipping, video frame capture, annotations, and Obsidia
 ### Reading & Video Study
 
 - **See-through glass notes**: fade any note down to full transparency so you can read and compare with the page directly behind it.
-- **Video snapshots with clickable timestamps**: capture a crisp frame while playback pauses automatically, paired with a subtle timestamp. Click it later to jump straight back to that second. On pages with multiple players, pick one once and Guuga remembers it for the next episode.
+- **Video snapshots with clickable timestamps**: capture a crisp frame while playback pauses automatically, paired with a subtle timestamp. Click it later to jump straight back to the exact episode and second—even across multiple episodes or after syncing to Obsidian—without flickering notes beside the video. On pages with multiple players, pick one once and Guuga remembers it for the next episode.
 - **Highlight, annotate, blur & screenshot**: mark key points, draw arrows, blur private details, or capture a region of the page. Text beneath your marks remains selectable, and undo/redo stays independent from the page itself.
 
 ![Highlights and click-through selection inside annotation boxes](docs/images/guuga-en-02-annotation.png)

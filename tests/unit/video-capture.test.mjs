@@ -805,3 +805,169 @@ test('matchVideoByFingerprint does not falsely match a normal video to an inShad
     h2.restore();
   }
 });
+
+test('isSameVideoPageUrl isolates cross-episode URLs across YouTube, Bilibili, generic paths, and SPA hash routes', async () => {
+  const cases = [
+    ['https://www.youtube.com/watch?v=EP1', 'https://www.youtube.com/watch?v=EP1&t=750s', true],
+    ['https://www.youtube.com/watch?v=EP1', 'https://www.youtube.com/watch?v=EP2&t=750s', false],
+    ['https://www.bilibili.com/video/BV1xx?p=1', 'https://www.bilibili.com/video/BV1xx?t=750&p=1', true],
+    ['https://www.bilibili.com/video/BV1xx?p=1', 'https://www.bilibili.com/video/BV1xx?p=2&t=750', false],
+    ['https://course.example.com/lesson/1', 'https://course.example.com/lesson/1#wn-t=750', true],
+    ['https://course.example.com/lesson/1', 'https://course.example.com/lesson/2#wn-t=750', false],
+    ['https://mooc.example.com/learn/PKU-123#/learn/content?type=detail&id=1001', 'https://mooc.example.com/learn/PKU-123?wn-t=750#/learn/content?type=detail&id=1001', true],
+    ['https://mooc.example.com/learn/PKU-123#/learn/content?type=detail&id=1001', 'https://mooc.example.com/learn/PKU-123?wn-t=750#/learn/content?type=detail&id=1002', false],
+  ];
+  for (const [pageUrl, linkUrl, expected] of cases) {
+    const h = createHarness({ href: pageUrl });
+    try {
+      const mod = await h.modPromise;
+      assert.equal(mod.isSameVideoPageUrl(linkUrl), expected, `${pageUrl} vs ${linkUrl}`);
+    } finally {
+      h.restore();
+    }
+  }
+});
+
+test('applyPendingUrlTimestampSeek handles immediate seek, duration clamp, play rejection, and single-shot idempotence', async () => {
+  const h = createHarness({ href: 'https://course.example.com/lesson/1#wn-t=750' });
+  try {
+    const mod = await h.modPromise;
+    const v = new FakeElement('video', { currentTime: 0, readyState: 4, paused: true, playReturn: 'reject' });
+    v.duration = 600; // shorter than 750 -> must clamp to 600
+    h.body.appendChild(v);
+
+    const jumped = await mod.applyPendingUrlTimestampSeek({ timeoutMs: 300, intervalMs: 20 });
+    assert.equal(jumped, true);
+    assert.equal(v.currentTime, 600);
+    assert.equal(v.playCalls, 1);
+    assert.ok(h.toasts.some((m) => m.includes('10:00')));
+
+    // Simulate user dragging timeline back; repeating on same URL must NOT hijack it
+    v.currentTime = 15;
+    const repeated = await mod.applyPendingUrlTimestampSeek({ timeoutMs: 300, intervalMs: 20 });
+    assert.equal(repeated, false);
+    assert.equal(v.currentTime, 15);
+  } finally {
+    h.restore();
+  }
+});
+
+test('applyPendingUrlTimestampSeek handles SPA hash-route switches, delayed loadedmetadata, and iframe readiness', async () => {
+  // Variant A: SPA hash-route episode 1 -> episode 2
+  const hSpa = createHarness({ href: 'https://mooc.example.com/learn/PKU-123?wn-t=750#/learn/content?type=detail&id=1001' });
+  try {
+    const mod = await hSpa.modPromise;
+    const v = new FakeElement('video', { currentTime: 0, readyState: 0, paused: true });
+    v.duration = 1200;
+    hSpa.body.appendChild(v);
+
+    const p1 = mod.applyPendingUrlTimestampSeek({ timeoutMs: 500, intervalMs: 100 });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(v.currentTime, 0, 'Must wait until readyState >= 1');
+    v.readyState = 2;
+    v.dispatch('loadedmetadata');
+    assert.equal(await p1, true);
+    assert.equal(v.currentTime, 750);
+
+    // Switch to episode 2 with same 750s timestamp -> must trigger again
+    v.currentTime = 0;
+    globalThis.location = new URL('https://mooc.example.com/learn/PKU-123?wn-t=750#/learn/content?type=detail&id=1002');
+    assert.equal(await mod.applyPendingUrlTimestampSeek({ timeoutMs: 300, intervalMs: 20 }), true);
+    assert.equal(v.currentTime, 750);
+  } finally {
+    hSpa.restore();
+  }
+
+  // Variant B: Cross-origin iframe transitions readyState 0 -> 1
+  let probeCount = 0;
+  const seekMsgs = [];
+  const hIframe = createHarness({
+    href: 'https://course.example.com/lesson/2#wn-t=750',
+    onMessage: async (msg) => {
+      if (msg.action === 'PROBE_IFRAME_VIDEOS') {
+        probeCount++;
+        return {
+          frames: [{
+            frameId: 7,
+            frameUrl: 'https://player.cdn.example.com/embed/2',
+            width: 800,
+            height: 450,
+            videoWidth: 1280,
+            videoHeight: 720,
+            currentTime: 0,
+            duration: 900,
+            paused: true,
+            readyState: probeCount >= 2 ? 1 : 0,
+          }],
+        };
+      }
+      if (msg.action === 'SEEK_IFRAME_VIDEO') {
+        seekMsgs.push(msg);
+        return { ok: true };
+      }
+      return {};
+    },
+  });
+  try {
+    const mod = await hIframe.modPromise;
+    const ifr = new FakeElement('iframe', {
+      src: 'https://player.cdn.example.com/embed/2',
+      rect: { left: 0, top: 0, width: 800, height: 450, right: 800, bottom: 450 },
+    });
+    hIframe.body.appendChild(ifr);
+
+    const jumped = await mod.applyPendingUrlTimestampSeek({ timeoutMs: 400, intervalMs: 20 });
+    assert.equal(jumped, true);
+    assert.equal(seekMsgs.length, 1);
+    assert.equal(seekMsgs[0].frameId, 7);
+    assert.equal(seekMsgs[0].seconds, 750);
+  } finally {
+    hIframe.restore();
+  }
+});
+
+test('applyPendingUrlTimestampSeek ignores native ?t=/malformed URLs, yields to manual seek/cancel, and times out cleanly', async () => {
+  // Native YouTube / Bilibili / malformed URLs must not auto-seek
+  for (const url of [
+    'https://www.youtube.com/watch?v=EP1&t=750s',
+    'https://www.bilibili.com/video/BV1xx?p=1&t=750',
+    'https://course.example.com/lesson/1#wn-t=abc',
+  ]) {
+    const h = createHarness({ href: url });
+    try {
+      const mod = await h.modPromise;
+      const v = new FakeElement('video', { currentTime: 5, readyState: 4, paused: true });
+      h.body.appendChild(v);
+      assert.equal(await mod.applyPendingUrlTimestampSeek({ timeoutMs: 100, intervalMs: 20 }), false);
+      assert.equal(v.currentTime, 5);
+    } finally {
+      h.restore();
+    }
+  }
+
+  // Manual seek cancels pending auto-seek
+  const hCancel = createHarness({ href: 'https://course.example.com/lesson/3#wn-t=750' });
+  try {
+    const mod = await hCancel.modPromise;
+    const v = new FakeElement('video', { currentTime: 0, readyState: 0, paused: true });
+    hCancel.body.appendChild(v);
+    const pending = mod.applyPendingUrlTimestampSeek({ timeoutMs: 500, intervalMs: 50 });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(await mod.seekLockedOrBestVideo(120), true);
+    assert.equal(await pending, false);
+    assert.equal(v.currentTime, 120);
+  } finally {
+    hCancel.restore();
+  }
+
+  // No video page times out cleanly and does not restart on same URL
+  const hEmpty = createHarness({ href: 'https://course.example.com/empty#wn-t=750' });
+  try {
+    const mod = await hEmpty.modPromise;
+    assert.equal(await mod.applyPendingUrlTimestampSeek({ timeoutMs: 40, intervalMs: 15 }), false);
+    assert.equal(await mod.applyPendingUrlTimestampSeek({ timeoutMs: 40, intervalMs: 15 }), false);
+    mod.cancelPendingAutoSeek();
+  } finally {
+    hEmpty.restore();
+  }
+});

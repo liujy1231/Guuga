@@ -12,6 +12,113 @@ export function dataURLToBlob(dataURL) {
   return new Blob([uInt8Array], { type: contentType });
 }
 
+export function computeVisualViewportCrop(rect, win = (typeof window !== 'undefined' ? window : null)) {
+  if (!rect || ![rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite)) return null;
+  const winW = Math.floor(Number.isFinite(win?.innerWidth) && win.innerWidth > 0 ? win.innerWidth : rect.right);
+  const winH = Math.floor(Number.isFinite(win?.innerHeight) && win.innerHeight > 0 ? win.innerHeight : rect.bottom);
+  const vv = win?.visualViewport;
+  const vvScale = (vv && Number.isFinite(Number(vv.scale)) && Number(vv.scale) > 0) ? Number(vv.scale) : 1;
+  const offX = (vv && Number.isFinite(Number(vv.offsetLeft))) ? Number(vv.offsetLeft) : 0;
+  const offY = (vv && Number.isFinite(Number(vv.offsetTop))) ? Number(vv.offsetTop) : 0;
+  const vpW = vvScale === 1 ? winW : (winW / vvScale);
+  const vpH = vvScale === 1 ? winH : (winH / vvScale);
+  const vx = Math.max(0, Math.round(rect.left - offX));
+  const vy = Math.max(0, Math.round(rect.top - offY));
+  const vw = Math.min(Math.round(vpW), Math.round(rect.right - offX)) - vx;
+  const vh = Math.min(Math.round(vpH), Math.round(rect.bottom - offY)) - vy;
+  if (vw < 10 || vh < 10) return null;
+  const rawDpr = Number(win?.devicePixelRatio);
+  const baseDpr = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
+  const dpr = Math.min(4, Math.max(0.5, baseDpr * vvScale));
+  return {
+    crop: { x: vx, y: vy, w: vw, h: vh, dpr },
+    viewport: { w: vpW, h: vpH },
+    layoutRect: { x: vx + offX, y: vy + offY, w: vw, h: vh },
+  };
+}
+
+export function cropCapturedDataUrl(dataUrl, crop, viewport, { maxWidth = 0, mime = 'image/png', quality = 0.92 } = {}) {
+  if (!dataUrl || !crop) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      let canvas = null;
+      try {
+        const imgW = Number(img.naturalWidth || img.width);
+        const imgH = Number(img.naturalHeight || img.height);
+        if (!Number.isFinite(imgW) || !Number.isFinite(imgH) || imgW <= 0 || imgH <= 0) { resolve(null); return; }
+        const vpW = Number(viewport?.w), vpH = Number(viewport?.h);
+        const scale = Number.isFinite(Number(crop.dpr)) && Number(crop.dpr) > 0 ? Math.min(4, Number(crop.dpr)) : 1;
+        const sx = Number.isFinite(vpW) && vpW > 0 ? (imgW / vpW) : scale;
+        const sy = Number.isFinite(vpH) && vpH > 0 ? (imgH / vpH) : scale;
+        const rawX = Number(crop.x) * sx;
+        const rawY = Number(crop.y) * sy;
+        const rawW = Number(crop.w) * sx;
+        const rawH = Number(crop.h) * sy;
+        if (![rawX, rawY, rawW, rawH].every(Number.isFinite)) { resolve(null); return; }
+        const rx = Math.max(0, Math.round(rawX));
+        const ry = Math.max(0, Math.round(rawY));
+        const rw = Math.min(imgW - rx, Math.round(rawW));
+        const rh = Math.min(imgH - ry, Math.round(rawH));
+        if (rw <= 0 || rh <= 0) { resolve(null); return; }
+        let outW = rw, outH = rh;
+        if (maxWidth > 0 && outW > maxWidth) {
+          outH = Math.max(1, Math.round(outH * (maxWidth / outW)));
+          outW = maxWidth;
+        }
+        canvas = document.createElement('canvas');
+        canvas.width = outW;
+        canvas.height = outH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) { resolve(null); return; }
+        ctx.drawImage(img, rx, ry, rw, rh, 0, 0, outW, outH);
+        resolve(canvas.toDataURL(mime, mime === 'image/png' ? undefined : quality));
+      } catch (_) {
+        resolve(null);
+      } finally {
+        if (canvas) { canvas.width = 0; canvas.height = 0; }
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
+export function hideOverlappingShadowElements(shadowRoot, rect, pad = 16) {
+  if (!shadowRoot?.children || !rect) return { count: 0, restore() {} };
+  const rx = Number(rect.x ?? rect.left ?? 0);
+  const ry = Number(rect.y ?? rect.top ?? 0);
+  const rw = Number(rect.w ?? rect.width ?? 0);
+  const rh = Number(rect.h ?? rect.height ?? 0);
+  if (![rx, ry, rw, rh].every(Number.isFinite) || rw <= 0 || rh <= 0) return { count: 0, restore() {} };
+  const left = rx - pad, top = ry - pad, right = rx + rw + pad, bottom = ry + rh + pad;
+  const intersects = (r) => r && r.width > 0 && r.height > 0 && r.right > left && r.left < right && r.bottom > top && r.top < bottom;
+  const saved = [];
+  for (const el of Array.from(shadowRoot.children)) {
+    const tag = String(el?.tagName || '').toUpperCase();
+    if (!el || tag === 'STYLE' || tag === 'SCRIPT' || tag === 'LINK') continue;
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+    if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) continue;
+    if (el.id === 'webnote-drawing-board') {
+      const shapes = el.querySelectorAll ? Array.from(el.querySelectorAll('path,line,rect,ellipse,circle,polyline,polygon,text')) : [];
+      if (!shapes.some((s) => intersects(s.getBoundingClientRect?.()))) continue;
+    } else if (!intersects(el.getBoundingClientRect?.())) {
+      continue;
+    }
+    saved.push([el, el.style.visibility]);
+    el.style.visibility = 'hidden';
+  }
+  let restored = false;
+  return {
+    count: saved.length,
+    restore() {
+      if (restored) return;
+      restored = true;
+      for (const [el, prev] of saved) el.style.visibility = prev;
+    },
+  };
+}
+
 export function createScreenshotOverlayModule({ ICONS, showToast, triggerVideoScreenshot }) {
   function downloadBlob(blob) {
     const url = URL.createObjectURL(blob);
@@ -180,12 +287,21 @@ export function createScreenshotOverlayModule({ ICONS, showToast, triggerVideoSc
 
         const msg = { action: 'CAPTURE_VISIBLE' };
         if (!isFullscreen) {
-          msg.crop = { x, y, w, h, dpr };
+          const geo = computeVisualViewportCrop({ left: x, top: y, right: x + w, bottom: y + h });
+          if (!geo) return;
+          msg.crop = geo.crop;
+          msg.viewport = geo.viewport;
         }
 
-        chrome.runtime.sendMessage(msg, (res) => {
+        chrome.runtime.sendMessage(msg, async (res) => {
           if (!res || !res.dataUrl) {
             console.error('[WebNote] Capture failed or no dataUrl');
+            return;
+          }
+          if (!isFullscreen && res.cropped === false) {
+            const cropped = await cropCapturedDataUrl(res.dataUrl, msg.crop, msg.viewport, { mime: 'image/png' });
+            if (!cropped) return;
+            handleResult(cropped);
             return;
           }
           handleResult(res.dataUrl);

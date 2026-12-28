@@ -1,18 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  isSpaHashRoute,
   normUrl,
   isRestrictedUrl,
   isRestrictedPdfDocumentMeta,
   analyzeBoundCommands,
   formatVideoTimestamp,
   buildVideoTimestampUrl,
+  extractVideoTimestampFromUrl,
   stripVideoTimeParam,
 } from '../../src/shared/url-rules.mjs';
 
-test('normUrl strips hash and trailing slash while preserving query', () => {
+test('normUrl strips hash, ?wn-t=, and trailing slash while preserving query encoding and SPA hash routes', () => {
   assert.equal(normUrl('https://example.com/path/?a=1#section'), 'https://example.com/path/?a=1');
   assert.equal(normUrl('https://example.com/docs/'), 'https://example.com/docs');
+  assert.equal(normUrl('https://example.com/path?a=1%202&b=foo'), 'https://example.com/path?a=1%202&b=foo');
+  assert.equal(normUrl('https://mooc.example.com/learn/PKU-123?wn-t=750#/learn/content?type=detail&id=1001'), 'https://mooc.example.com/learn/PKU-123#/learn/content?type=detail&id=1001');
+  assert.equal(normUrl('https://mooc.example.com/learn/PKU-123?course=1&wn-t=750#/learn/content?id=1002/'), 'https://mooc.example.com/learn/PKU-123?course=1#/learn/content?id=1002');
+  assert.equal(isSpaHashRoute('#/learn/content?id=1001'), true);
+  assert.equal(isSpaHashRoute('#!/lesson/2'), true);
+  assert.equal(isSpaHashRoute('#wn-t=750'), false);
+  assert.equal(isSpaHashRoute('#t=750'), false);
+  assert.equal(isSpaHashRoute('#section-1'), false);
   assert.equal(normUrl('not-a-valid-url'), 'not-a-valid-url');
   assert.equal(normUrl(''), '');
 });
@@ -55,31 +65,89 @@ test('formatVideoTimestamp formats MM:SS and HH:MM:SS cleanly', () => {
   assert.equal(formatVideoTimestamp(3661), '01:01:01');
 });
 
-test('buildVideoTimestampUrl handles YouTube, Bilibili, and generic pages', () => {
+test('buildVideoTimestampUrl handles YouTube, Bilibili, generic pages, and SPA hash routes', () => {
   assert.equal(
     buildVideoTimestampUrl('https://www.youtube.com/watch?v=abc', 95),
     'https://www.youtube.com/watch?v=abc&t=95s',
   );
   assert.equal(
-    buildVideoTimestampUrl('https://www.bilibili.com/video/BV1xx', 120.7),
-    'https://www.bilibili.com/video/BV1xx?t=120',
+    buildVideoTimestampUrl('https://www.youtube.com/watch?v=abc&t=12s&wn-t=30#wn-t=40', 750),
+    'https://www.youtube.com/watch?v=abc&t=750s',
   );
   assert.equal(
-    buildVideoTimestampUrl('https://course.example.com/lesson/1', 42),
+    buildVideoTimestampUrl('https://www.bilibili.com/video/BV1xx?p=1&wn-t=99#wn-t=10', 120.7),
+    'https://www.bilibili.com/video/BV1xx?p=1&t=120',
+  );
+  assert.equal(
+    buildVideoTimestampUrl('https://www.bilibili.com/video/BV1xx?p=2', 750),
+    'https://www.bilibili.com/video/BV1xx?p=2&t=750',
+  );
+  assert.equal(
+    buildVideoTimestampUrl('https://course.example.com/lesson/1?wn-t=10', 42),
     'https://course.example.com/lesson/1#wn-t=42',
   );
+  assert.equal(
+    buildVideoTimestampUrl('https://course.example.com/lesson/1#wn-t=99', 0),
+    'https://course.example.com/lesson/1#wn-t=0',
+  );
+  // SPA hash routes preserve episode identifiers in hash and carry wn-t in query
+  const moocEp1 = buildVideoTimestampUrl('https://mooc.example.com/learn/PKU-123#/learn/content?type=detail&id=1001', 750);
+  const moocEp2 = buildVideoTimestampUrl('https://mooc.example.com/learn/PKU-123#/learn/content?type=detail&id=1002', 750);
+  assert.equal(moocEp1, 'https://mooc.example.com/learn/PKU-123?wn-t=750#/learn/content?type=detail&id=1001');
+  assert.equal(moocEp2, 'https://mooc.example.com/learn/PKU-123?wn-t=750#/learn/content?type=detail&id=1002');
+  assert.notEqual(moocEp1, moocEp2);
+  assert.equal(
+    buildVideoTimestampUrl('https://spa.example.com/?lang=zh&wn-t=20#!/lesson/2', 750),
+    'https://spa.example.com/?lang=zh&wn-t=750#!/lesson/2',
+  );
+});
+
+test('extractVideoTimestampFromUrl parses only valid non-negative wn-t timestamps', () => {
+  assert.equal(extractVideoTimestampFromUrl('https://course.example.com/lesson/1#wn-t=750'), 750);
+  assert.equal(extractVideoTimestampFromUrl('https://course.example.com/lesson/1#wn-t=0'), 0);
+  assert.equal(extractVideoTimestampFromUrl('https://course.example.com/lesson/1#wn-t=123.9'), 123);
+  assert.equal(extractVideoTimestampFromUrl('https://mooc.example.com/learn/PKU-123?wn-t=750#/learn/content?id=1001'), 750);
+  assert.equal(extractVideoTimestampFromUrl('https://mooc.example.com/learn/PKU-123?wn-t=45.8#/learn/content?id=1002'), 45);
+  // Must NOT hijack native YouTube/Bilibili/generic ?t= or malformed inputs
+  const rejected = [
+    'https://www.youtube.com/watch?v=abc&t=750s',
+    'https://www.bilibili.com/video/BV1xx?p=1&t=750',
+    'https://course.example.com/lesson/1?t=30',
+    'https://course.example.com/lesson/1#t=30',
+    'https://course.example.com/lesson/1#wn-t=-5',
+    'https://course.example.com/lesson/1?wn-t=-5#/ep/1',
+    'https://course.example.com/lesson/1#wn-t=',
+    'https://course.example.com/lesson/1#wn-t=NaN',
+    'https://course.example.com/lesson/1#wn-t=Infinity',
+    'https://course.example.com/lesson/1#wn-t=12abc',
+    'https://course.example.com/lesson/1?wn-t=12abc#/ep/1',
+    'https://course.example.com/lesson/1#section',
+    'not-a-valid-url',
+    '',
+  ];
+  for (const url of rejected) {
+    assert.equal(extractVideoTimestampFromUrl(url), null, `Expected null for ${url}`);
+  }
 });
 
 test('round-trip invariant: stripVideoTimeParam(buildVideoTimestampUrl(u, t)) === normUrl(u)', () => {
   const cases = [
     ['https://www.youtube.com/watch?v=abc', 15],
+    ['https://www.youtube.com/watch?v=abc&wn-t=9', 750],
     ['https://www.bilibili.com/video/BV1xx?p=2', 300],
     ['https://course.example.com/lesson/1', 88],
+    ['https://course.example.com/lesson/1#wn-t=12', 750],
+    ['https://mooc.example.com/learn/PKU-123#/learn/content?type=detail&id=1001', 750],
+    ['https://spa.example.com/?lang=zh&wn-t=20#!/lesson/2/', 750],
   ];
   for (const [url, sec] of cases) {
     const built = buildVideoTimestampUrl(url, sec);
     assert.equal(stripVideoTimeParam(built, url), normUrl(url));
   }
+  assert.equal(
+    stripVideoTimeParam(buildVideoTimestampUrl('https://www.youtube.com/watch?v=abc&t=5s&wn-t=9', 750)),
+    'https://www.youtube.com/watch?v=abc',
+  );
 });
 
 test('isRestrictedPdfDocumentMeta detects PDF documents by MIME or single PDF embed', () => {

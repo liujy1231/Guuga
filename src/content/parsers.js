@@ -6,6 +6,7 @@ import {
   normUrl,
   isRestrictedUrl,
   formatVideoTimestamp,
+  extractVideoTimestampFromUrl,
   buildVideoTimestampUrl as buildVideoTimestampUrlPure,
   stripVideoTimeParam as stripVideoTimeParamPure,
 } from '../shared/url-rules.mjs';
@@ -61,6 +62,7 @@ export {
   wrapInlineMarker,
   cleanDomMarkdownOutput,
   formatVideoTimestamp,
+  extractVideoTimestampFromUrl,
 };
 
 export function escapeHtml(str) {

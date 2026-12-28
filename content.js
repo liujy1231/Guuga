@@ -1277,13 +1277,16 @@
   }
 
   // src/shared/url-rules.mjs
+  function isSpaHashRoute(hash) {
+    const h = String(hash || "");
+    return h.length > 1 && h.includes("/") && !/^#(?:wn-t|t)=/i.test(h);
+  }
   function normUrl(u) {
     try {
       const x = new URL(u);
-      const h = x.hash || "";
-      const isHashRoute = h.length > 1 && h.includes("/") && !/^#(?:wn-t|t)=/i.test(h);
-      if (isHashRoute) {
-        x.hash = h.replace(/\/+$/, "");
+      if (x.searchParams.has("wn-t")) x.searchParams.delete("wn-t");
+      if (isSpaHashRoute(x.hash)) {
+        x.hash = x.hash.replace(/\/+$/, "");
         return x.toString();
       }
       x.hash = "";
@@ -1306,26 +1309,57 @@
       const u = new URL(pageUrl);
       const host = u.hostname.toLowerCase();
       if (host.includes("youtube.com") || host.includes("youtu.be")) {
+        if (u.searchParams.has("wn-t")) u.searchParams.delete("wn-t");
+        if (/^#wn-t=/i.test(u.hash || "")) u.hash = "";
         u.searchParams.set("t", `${sec}s`);
         return u.toString();
       }
       if (host.includes("bilibili.com")) {
+        if (u.searchParams.has("wn-t")) u.searchParams.delete("wn-t");
+        if (/^#wn-t=/i.test(u.hash || "")) u.hash = "";
         u.searchParams.set("t", String(sec));
         return u.toString();
       }
+      if (isSpaHashRoute(u.hash)) {
+        u.searchParams.set("wn-t", String(sec));
+        return u.toString();
+      }
+      if (u.searchParams.has("wn-t")) u.searchParams.delete("wn-t");
       u.hash = `wn-t=${sec}`;
       return u.toString();
     } catch (_) {
       return pageUrl || "";
     }
   }
+  function extractVideoTimestampFromUrl(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      const hm = (u.hash || "").match(/^#wn-t=(\d+(?:\.\d+)?)$/i);
+      if (hm) {
+        const n = Number(hm[1]);
+        if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+      }
+      const qv = u.searchParams.get("wn-t");
+      if (qv !== null && /^\d+(?:\.\d+)?$/.test(qv.trim())) {
+        const n = Number(qv.trim());
+        if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
   function stripVideoTimeParam(rawUrl, baseUrl) {
     try {
       const u = baseUrl ? new URL(rawUrl, baseUrl) : new URL(rawUrl);
-      u.searchParams.delete("t");
-      u.searchParams.delete("start");
-      if (/^#?(?:wn-t|t)=/i.test(u.hash || "")) u.hash = "";
-      else u.hash = "";
+      for (const k of ["t", "start", "wn-t"]) {
+        if (u.searchParams.has(k)) u.searchParams.delete(k);
+      }
+      if (isSpaHashRoute(u.hash)) {
+        u.hash = u.hash.replace(/\/+$/, "");
+        return u.toString();
+      }
+      u.hash = "";
       return u.toString().replace(/\/$/, "");
     } catch (_) {
       return normUrl(rawUrl || "");
@@ -4976,6 +5010,339 @@ ${fence}`;
     if (typeof persistFn === "function") persistFn(true);
   }
 
+  // src/content/screenshot-overlay.js
+  function dataURLToBlob(dataURL) {
+    const parts = String(dataURL || "").split(";base64,");
+    const contentType = parts[0] && parts[0].includes(":") ? parts[0].split(":")[1] : "image/png";
+    const raw = window.atob(parts[1] || "");
+    const uInt8Array = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; ++i) {
+      uInt8Array[i] = raw.charCodeAt(i);
+    }
+    return new Blob([uInt8Array], { type: contentType });
+  }
+  function computeVisualViewportCrop(rect, win = typeof window !== "undefined" ? window : null) {
+    if (!rect || ![rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite)) return null;
+    const winW = Math.floor(Number.isFinite(win?.innerWidth) && win.innerWidth > 0 ? win.innerWidth : rect.right);
+    const winH = Math.floor(Number.isFinite(win?.innerHeight) && win.innerHeight > 0 ? win.innerHeight : rect.bottom);
+    const vv = win?.visualViewport;
+    const vvScale = vv && Number.isFinite(Number(vv.scale)) && Number(vv.scale) > 0 ? Number(vv.scale) : 1;
+    const offX = vv && Number.isFinite(Number(vv.offsetLeft)) ? Number(vv.offsetLeft) : 0;
+    const offY = vv && Number.isFinite(Number(vv.offsetTop)) ? Number(vv.offsetTop) : 0;
+    const vpW = vvScale === 1 ? winW : winW / vvScale;
+    const vpH = vvScale === 1 ? winH : winH / vvScale;
+    const vx = Math.max(0, Math.round(rect.left - offX));
+    const vy = Math.max(0, Math.round(rect.top - offY));
+    const vw = Math.min(Math.round(vpW), Math.round(rect.right - offX)) - vx;
+    const vh = Math.min(Math.round(vpH), Math.round(rect.bottom - offY)) - vy;
+    if (vw < 10 || vh < 10) return null;
+    const rawDpr = Number(win?.devicePixelRatio);
+    const baseDpr = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
+    const dpr = Math.min(4, Math.max(0.5, baseDpr * vvScale));
+    return {
+      crop: { x: vx, y: vy, w: vw, h: vh, dpr },
+      viewport: { w: vpW, h: vpH },
+      layoutRect: { x: vx + offX, y: vy + offY, w: vw, h: vh }
+    };
+  }
+  function cropCapturedDataUrl(dataUrl, crop, viewport, { maxWidth = 0, mime = "image/png", quality = 0.92 } = {}) {
+    if (!dataUrl || !crop) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        let canvas = null;
+        try {
+          const imgW = Number(img.naturalWidth || img.width);
+          const imgH = Number(img.naturalHeight || img.height);
+          if (!Number.isFinite(imgW) || !Number.isFinite(imgH) || imgW <= 0 || imgH <= 0) {
+            resolve(null);
+            return;
+          }
+          const vpW = Number(viewport?.w), vpH = Number(viewport?.h);
+          const scale = Number.isFinite(Number(crop.dpr)) && Number(crop.dpr) > 0 ? Math.min(4, Number(crop.dpr)) : 1;
+          const sx = Number.isFinite(vpW) && vpW > 0 ? imgW / vpW : scale;
+          const sy = Number.isFinite(vpH) && vpH > 0 ? imgH / vpH : scale;
+          const rawX = Number(crop.x) * sx;
+          const rawY = Number(crop.y) * sy;
+          const rawW = Number(crop.w) * sx;
+          const rawH = Number(crop.h) * sy;
+          if (![rawX, rawY, rawW, rawH].every(Number.isFinite)) {
+            resolve(null);
+            return;
+          }
+          const rx = Math.max(0, Math.round(rawX));
+          const ry = Math.max(0, Math.round(rawY));
+          const rw = Math.min(imgW - rx, Math.round(rawW));
+          const rh = Math.min(imgH - ry, Math.round(rawH));
+          if (rw <= 0 || rh <= 0) {
+            resolve(null);
+            return;
+          }
+          let outW = rw, outH = rh;
+          if (maxWidth > 0 && outW > maxWidth) {
+            outH = Math.max(1, Math.round(outH * (maxWidth / outW)));
+            outW = maxWidth;
+          }
+          canvas = document.createElement("canvas");
+          canvas.width = outW;
+          canvas.height = outH;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.drawImage(img, rx, ry, rw, rh, 0, 0, outW, outH);
+          resolve(canvas.toDataURL(mime, mime === "image/png" ? void 0 : quality));
+        } catch (_) {
+          resolve(null);
+        } finally {
+          if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+          }
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    });
+  }
+  function hideOverlappingShadowElements(shadowRoot, rect, pad = 16) {
+    if (!shadowRoot?.children || !rect) return { count: 0, restore() {
+    } };
+    const rx = Number(rect.x ?? rect.left ?? 0);
+    const ry = Number(rect.y ?? rect.top ?? 0);
+    const rw = Number(rect.w ?? rect.width ?? 0);
+    const rh = Number(rect.h ?? rect.height ?? 0);
+    if (![rx, ry, rw, rh].every(Number.isFinite) || rw <= 0 || rh <= 0) return { count: 0, restore() {
+    } };
+    const left = rx - pad, top = ry - pad, right = rx + rw + pad, bottom = ry + rh + pad;
+    const intersects = (r) => r && r.width > 0 && r.height > 0 && r.right > left && r.left < right && r.bottom > top && r.top < bottom;
+    const saved = [];
+    for (const el of Array.from(shadowRoot.children)) {
+      const tag = String(el?.tagName || "").toUpperCase();
+      if (!el || tag === "STYLE" || tag === "SCRIPT" || tag === "LINK") continue;
+      const cs = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+      if (cs && (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0)) continue;
+      if (el.id === "webnote-drawing-board") {
+        const shapes = el.querySelectorAll ? Array.from(el.querySelectorAll("path,line,rect,ellipse,circle,polyline,polygon,text")) : [];
+        if (!shapes.some((s) => intersects(s.getBoundingClientRect?.()))) continue;
+      } else if (!intersects(el.getBoundingClientRect?.())) {
+        continue;
+      }
+      saved.push([el, el.style.visibility]);
+      el.style.visibility = "hidden";
+    }
+    let restored = false;
+    return {
+      count: saved.length,
+      restore() {
+        if (restored) return;
+        restored = true;
+        for (const [el, prev] of saved) el.style.visibility = prev;
+      }
+    };
+  }
+  function createScreenshotOverlayModule({ ICONS: ICONS2, showToast: showToast2, triggerVideoScreenshot }) {
+    function downloadBlob(blob) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `webnote-ss-${Date.now()}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5e3);
+    }
+    function startScreenshotMode() {
+      const container = document.querySelector("#webnote-shadow-host");
+      if (!container) return;
+      const shadow = container.shadowRoot;
+      if (!shadow) return;
+      const old = shadow.querySelector(".wn-ss-overlay");
+      if (old) old.remove();
+      const overlay = document.createElement("div");
+      overlay.className = "wn-ss-overlay";
+      overlay.style.pointerEvents = "all";
+      let mode = "crop";
+      let dest = "clipboard";
+      overlay.innerHTML = `
+      <div class="wn-ss-tools">
+        <button class="wn-ss-tool active" data-m="crop" title="${t2("screenshot.crop")}">${ICONS2.crop}</button>
+        <button class="wn-ss-tool" data-m="target" title="${t2("screenshot.target")}">${ICONS2.target}</button>
+        <button class="wn-ss-tool" data-m="screen" title="${t2("screenshot.screen")}">${ICONS2.monitor}</button>
+        <div class="db-sep"></div>
+        <button class="wn-ss-tool" data-m="video" title="${t2("screenshot.video")}">${ICONS2.ctxVideo}</button>
+        <button class="wn-ss-tool" data-m="video-pick" title="${t2("screenshot.videoPick")}">${ICONS2.ctxVideoPick}</button>
+        <div class="db-sep"></div>
+        <button class="wn-ss-tool wn-ss-dest active" data-d="clipboard" title="${t2("screenshot.clipboard")}">${ICONS2.clipboard}</button>
+        <button class="wn-ss-tool wn-ss-dest" data-d="download" title="${t2("screenshot.download")}">${ICONS2.download}</button>
+        <div class="db-sep"></div>
+        <button class="wn-ss-tool wn-ss-close" title="${t2("screenshot.cancel")}">${ICONS2.close}</button>
+      </div>
+      <div class="wn-ss-hint">${t2("screenshot.hintCrop")}</div>
+      <div class="wn-ss-area" style="display:none; position:absolute; border:2px solid #6366f1; background:rgba(99,102,241,0.1); pointer-events:none;"></div>
+      <div class="wn-ss-target" style="display:none; position:absolute; border:2px solid #6366f1; background:rgba(99,102,241,0.2); pointer-events:none; z-index:2147483646;"></div>
+    `;
+      shadow.appendChild(overlay);
+      const tools = overlay.querySelectorAll(".wn-ss-tool[data-m]");
+      const hint = overlay.querySelector(".wn-ss-hint");
+      const areaEl = overlay.querySelector(".wn-ss-area");
+      const targetEl = overlay.querySelector(".wn-ss-target");
+      const destBtns = overlay.querySelectorAll(".wn-ss-dest");
+      destBtns.forEach((btn) => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          dest = btn.dataset.d;
+          destBtns.forEach((b) => b.classList.toggle("active", b.dataset.d === dest));
+        };
+      });
+      const setMode = (m) => {
+        mode = m;
+        tools.forEach((t3) => t3.classList.toggle("active", t3.dataset.m === m));
+        hint.textContent = m === "crop" ? t2("screenshot.hintCrop") : m === "target" ? t2("screenshot.hintTarget") : t2("screenshot.hintScreen");
+        areaEl.style.display = "none";
+        targetEl.style.display = "none";
+      };
+      tools.forEach((t3) => {
+        t3.onclick = (e) => {
+          e.stopPropagation();
+          const m = t3.dataset.m;
+          if (m === "video" || m === "video-pick") {
+            overlay.remove();
+            triggerVideoScreenshot({ forcePicker: m === "video-pick" });
+            return;
+          }
+          setMode(m);
+        };
+      });
+      overlay.querySelector(".wn-ss-close").onclick = (e) => {
+        e.stopPropagation();
+        overlay.remove();
+      };
+      let isDragging = false;
+      let sX;
+      let sY;
+      overlay.addEventListener("mousedown", (e) => {
+        if (e.target.closest(".wn-ss-tools")) return;
+        if (e.target !== overlay && e.target !== areaEl) return;
+        if (mode === "screen") {
+          doCapture();
+          return;
+        }
+        if (mode === "target") return;
+        isDragging = true;
+        sX = e.clientX;
+        sY = e.clientY;
+        areaEl.style.left = sX + "px";
+        areaEl.style.top = sY + "px";
+        areaEl.style.width = "0px";
+        areaEl.style.height = "0px";
+        areaEl.style.display = "block";
+      });
+      overlay.addEventListener("mousemove", (e) => {
+        if (mode === "target") {
+          overlay.style.pointerEvents = "none";
+          const el = document.elementFromPoint(e.clientX, e.clientY);
+          overlay.style.pointerEvents = "all";
+          if (el && el.id !== "webnote-shadow-host" && el !== document.documentElement && el !== document.body) {
+            const r = el.getBoundingClientRect();
+            targetEl.style.left = r.left + "px";
+            targetEl.style.top = r.top + "px";
+            targetEl.style.width = r.width + "px";
+            targetEl.style.height = r.height + "px";
+            targetEl.style.display = "block";
+          } else {
+            targetEl.style.display = "none";
+          }
+        }
+        if (!isDragging) return;
+        const curX = e.clientX;
+        const curY = e.clientY;
+        const x = Math.min(sX, curX);
+        const y = Math.min(sY, curY);
+        const w = Math.abs(curX - sX);
+        const h = Math.abs(curY - sY);
+        areaEl.style.left = x + "px";
+        areaEl.style.top = y + "px";
+        areaEl.style.width = w + "px";
+        areaEl.style.height = h + "px";
+      });
+      overlay.addEventListener("mouseup", (e) => {
+        if (e.target.closest(".wn-ss-tools")) return;
+        if (mode === "target") {
+          overlay.style.pointerEvents = "none";
+          const el = document.elementFromPoint(e.clientX, e.clientY);
+          overlay.style.pointerEvents = "all";
+          if (el && el.id !== "webnote-shadow-host" && el !== document.documentElement && el !== document.body) {
+            const r2 = el.getBoundingClientRect();
+            if (r2.width > 5 && r2.height > 5) {
+              doCapture(r2.left, r2.top, r2.width, r2.height);
+            }
+          }
+          return;
+        }
+        if (!isDragging) return;
+        isDragging = false;
+        const r = areaEl.getBoundingClientRect();
+        if (r.width > 5 && r.height > 5) {
+          doCapture(r.left, r.top, r.width, r.height);
+        }
+      });
+      function doCapture(x, y, w, h) {
+        overlay.remove();
+        setTimeout(() => {
+          const isFullscreen = x === void 0 || y === void 0;
+          const dpr = window.devicePixelRatio || 1;
+          const msg = { action: "CAPTURE_VISIBLE" };
+          if (!isFullscreen) {
+            const geo = computeVisualViewportCrop({ left: x, top: y, right: x + w, bottom: y + h });
+            if (!geo) return;
+            msg.crop = geo.crop;
+            msg.viewport = geo.viewport;
+          }
+          chrome.runtime.sendMessage(msg, async (res) => {
+            if (!res || !res.dataUrl) {
+              console.error("[WebNote] Capture failed or no dataUrl");
+              return;
+            }
+            if (!isFullscreen && res.cropped === false) {
+              const cropped = await cropCapturedDataUrl(res.dataUrl, msg.crop, msg.viewport, { mime: "image/png" });
+              if (!cropped) return;
+              handleResult(cropped);
+              return;
+            }
+            handleResult(res.dataUrl);
+          });
+        }, 150);
+      }
+      async function handleResult(dataUrl) {
+        if (dest === "clipboard") {
+          window.focus();
+          try {
+            const blob = dataURLToBlob(dataUrl);
+            const item = new ClipboardItem({ [blob.type]: blob });
+            await navigator.clipboard.write([item]);
+            showToast2(t2("screenshot.copiedToast"));
+          } catch (err) {
+            console.error("[WebNote] Clipboard error:", err);
+            try {
+              const blob = dataURLToBlob(dataUrl);
+              downloadBlob(blob);
+            } catch (_) {
+            }
+          }
+        } else {
+          try {
+            const blob = dataURLToBlob(dataUrl);
+            downloadBlob(blob);
+          } catch (_) {
+          }
+        }
+      }
+    }
+    return { startScreenshotMode };
+  }
+
   // src/content/video.js
   function createVideoModule(deps) {
     const {
@@ -4991,6 +5358,10 @@ ${fence}`;
     const safeNonNeg = (v) => {
       const n = Number(v);
       return Number.isFinite(n) && n >= 0 ? n : 0;
+    };
+    const clampSeekTarget = (sec, dur) => {
+      const d = Number(dur);
+      return Number.isFinite(d) && d > 0 ? Math.min(sec, d) : sec;
     };
     const safeViewport = () => ({
       vw: Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1280,
@@ -5022,7 +5393,7 @@ ${fence}`;
       const u = parseSafeUrl(stripped);
       if (!u) return stripped;
       u.searchParams.sort();
-      return u.toString().replace(/\/$/, "");
+      return u.hash ? u.toString() : u.toString().replace(/\/$/, "");
     }
     function isSameVideoPageUrl(href) {
       if (!href || !href.trim()) return false;
@@ -5069,6 +5440,7 @@ ${fence}`;
           videoWidth: Number(v.videoWidth) || 0,
           videoHeight: Number(v.videoHeight) || 0,
           currentTime: safeNonNeg(v.currentTime),
+          duration: Number(v.duration),
           paused: !!v.paused,
           readyState: Number(v.readyState) || 0,
           label: inShadow ? t2("video.srcShadow") : t2("video.srcPage")
@@ -5111,6 +5483,7 @@ ${fence}`;
               videoWidth: Number(f.videoWidth) || Math.round(r.width),
               videoHeight: Number(f.videoHeight) || Math.round(r.height),
               currentTime: safeNonNeg(f.currentTime),
+              duration: safeNonNeg(f.duration),
               paused: !!f.paused,
               readyState: Number(f.readyState) || 0,
               label: t2("video.srcIframe")
@@ -5342,33 +5715,27 @@ ${fence}`;
       }
     }
     async function captureVisibleRegionFallback(rect) {
-      if (!rect || ![rect.left, rect.top, rect.right, rect.bottom].every(Number.isFinite)) return null;
-      const winW = Math.floor(Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : rect.right);
-      const winH = Math.floor(Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : rect.bottom);
-      const vx = Math.max(0, Math.round(rect.left));
-      const vy = Math.max(0, Math.round(rect.top));
-      const vw = Math.min(winW, Math.round(rect.right)) - vx;
-      const vh = Math.min(winH, Math.round(rect.bottom)) - vy;
-      if (vw < 10 || vh < 10) return null;
-      const rawDpr = Number(window.devicePixelRatio);
-      const dpr = Number.isFinite(rawDpr) && rawDpr > 0 ? Math.min(4, Math.max(0.5, rawDpr)) : 1;
-      const host = document.querySelector("#webnote-shadow-host");
-      const prevVis = host ? host.style.visibility : "";
-      if (host) host.style.visibility = "hidden";
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const geo = computeVisualViewportCrop(rect);
+      if (!geo) return null;
+      const { crop, viewport, layoutRect } = geo;
+      const guard = hideOverlappingShadowElements(st.shadow, layoutRect);
+      if (guard.count > 0) await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      let res = null;
       try {
-        const res = await chrome.runtime.sendMessage({ action: "CAPTURE_VISIBLE", crop: { x: vx, y: vy, w: vw, h: vh, dpr } });
-        if (!res?.dataUrl) return null;
-        try {
-          const blob = await (await fetch(res.dataUrl)).blob();
-          return await compressImageBlob(blob, 1200, 0.85);
-        } catch (_) {
-          return res.dataUrl;
-        }
+        res = await chrome.runtime.sendMessage({ action: "CAPTURE_VISIBLE", crop, viewport });
       } catch (_) {
         return null;
       } finally {
-        if (host) host.style.visibility = prevVis;
+        guard.restore();
+      }
+      if (!res?.dataUrl) return null;
+      if (res.cropped === false) {
+        return await cropCapturedDataUrl(res.dataUrl, crop, viewport, { maxWidth: 1200, mime: "image/jpeg", quality: 0.85 });
+      }
+      try {
+        return await compressImageBlob(await (await fetch(res.dataUrl)).blob(), 1200, 0.85);
+      } catch (_) {
+        return res.dataUrl;
       }
     }
     async function captureFromVideoSource(source) {
@@ -5397,6 +5764,7 @@ ${fence}`;
       return { dataUrl, currentTime, wasPlaying };
     }
     async function triggerVideoScreenshot({ forcePicker = false } = {}) {
+      cancelPendingAutoSeek();
       const sources = await collectAllVideoSources();
       if (!sources.length) {
         showToast2(t2("video.toastNoSource"));
@@ -5439,20 +5807,137 @@ ${clipMd}` : clipMd;
         return false;
       }
     }
+    async function seekVideoSource(src, sec, { guard = () => true, lock = true } = {}) {
+      if (!src) return { ok: false, target: sec };
+      const target = clampSeekTarget(sec, src.kind === "video" ? src.el?.duration : src.duration);
+      if (src.kind === "video" && src.el) {
+        src.el.currentTime = target;
+        playSafe(src.el);
+        if (lock) st.lockedVideoState = { kind: "video", el: src.el };
+        return { ok: true, target };
+      }
+      if (src.kind === "iframe" && typeof src.frameId === "number") {
+        const ok = await trySeekIframe(src.frameId, target);
+        if (!ok || !guard()) return { ok: false, target };
+        if (lock) st.lockedVideoState = { kind: "iframe", iframeEl: src.iframeEl, frameId: src.frameId, frameUrl: src.frameUrl };
+        return { ok: true, target };
+      }
+      return { ok: false, target };
+    }
+    let autoSeekGen = 0;
+    let autoSeekTimer = 0;
+    let autoSeekCleanup = null;
+    let activeAutoSeekHref = "";
+    let lastHandledAutoSeekHref = "";
+    function cancelPendingAutoSeek() {
+      autoSeekGen++;
+      if (autoSeekTimer) {
+        clearTimeout(autoSeekTimer);
+        autoSeekTimer = 0;
+      }
+      if (autoSeekCleanup) {
+        const fn = autoSeekCleanup;
+        autoSeekCleanup = null;
+        fn();
+      }
+      activeAutoSeekHref = "";
+    }
+    function applyPendingUrlTimestampSeek({ timeoutMs = 12e3, intervalMs = 250 } = {}) {
+      const href = location.href;
+      const sec = extractVideoTimestampFromUrl(href);
+      if (sec === null) {
+        lastHandledAutoSeekHref = "";
+        cancelPendingAutoSeek();
+        return Promise.resolve(false);
+      }
+      if (href === lastHandledAutoSeekHref || href === activeAutoSeekHref) return Promise.resolve(false);
+      cancelPendingAutoSeek();
+      const gen = ++autoSeekGen;
+      activeAutoSeekHref = href;
+      const startedAt = Date.now();
+      const boundMetaEls = /* @__PURE__ */ new Map();
+      return new Promise((resolve) => {
+        let settled = false;
+        const isCurrent = () => !settled && gen === autoSeekGen && location.href === href;
+        const finish = (ok, markHandled = false) => {
+          if (settled) return;
+          settled = true;
+          for (const [el, h] of boundMetaEls) el.removeEventListener("loadedmetadata", h);
+          boundMetaEls.clear();
+          if (gen === autoSeekGen) {
+            if (autoSeekTimer) {
+              clearTimeout(autoSeekTimer);
+              autoSeekTimer = 0;
+            }
+            autoSeekCleanup = null;
+            activeAutoSeekHref = "";
+            if (markHandled) lastHandledAutoSeekHref = href;
+          }
+          resolve(ok);
+        };
+        autoSeekCleanup = () => finish(false, false);
+        const attempt = async () => {
+          if (!isCurrent()) {
+            finish(false, false);
+            return;
+          }
+          const sources = await collectAllVideoSources();
+          if (!isCurrent()) {
+            finish(false, false);
+            return;
+          }
+          const ready = sources.filter((s) => s.readyState >= 1 && (s.kind !== "video" || isLiveMediaEl(s.el)));
+          if (ready.length > 0) {
+            const pref = getPref();
+            const best = pref && matchVideoByFingerprint(ready, pref) || ready[0];
+            const res = await seekVideoSource(best, sec, { guard: isCurrent });
+            if (!isCurrent()) {
+              finish(false, false);
+              return;
+            }
+            if (res.ok) {
+              finish(true, true);
+              showToast2(t2("video.toastJumped", { ts: formatVideoTimestamp(res.target) }));
+              return;
+            }
+          }
+          for (const s of sources) {
+            if (s.kind === "video" && isLiveMediaEl(s.el) && s.readyState === 0 && !boundMetaEls.has(s.el)) {
+              const onMeta = () => {
+                boundMetaEls.delete(s.el);
+                if (!isCurrent()) return;
+                if (autoSeekTimer) {
+                  clearTimeout(autoSeekTimer);
+                  autoSeekTimer = 0;
+                }
+                attempt();
+              };
+              boundMetaEls.set(s.el, onMeta);
+              s.el.addEventListener("loadedmetadata", onMeta, { once: true });
+            }
+          }
+          if (Date.now() - startedAt >= timeoutMs) {
+            finish(false, true);
+            return;
+          }
+          autoSeekTimer = setTimeout(attempt, intervalMs);
+        };
+        attempt();
+      });
+    }
     async function seekLockedOrBestVideo(seconds) {
+      cancelPendingAutoSeek();
       const sec = safeNonNeg(seconds);
       const ts = formatVideoTimestamp(sec);
       const locked = st.lockedVideoState;
       if (locked?.kind === "video") {
-        if (isLiveMediaEl(locked.el)) {
-          locked.el.currentTime = sec;
-          playSafe(locked.el);
+        if (isLiveMediaEl(locked.el) && (await seekVideoSource(locked, sec, { lock: false })).ok) {
           showToast2(t2("video.toastJumped", { ts }));
           return true;
         }
         st.lockedVideoState = null;
       } else if (locked?.kind === "iframe") {
-        if ((!locked.iframeEl || isLiveMediaEl(locked.iframeEl)) && typeof locked.frameId === "number" && await trySeekIframe(locked.frameId, sec)) {
+        if ((!locked.iframeEl || isLiveMediaEl(locked.iframeEl)) && (await seekVideoSource(locked, sec, { lock: false })).ok) {
           showToast2(t2("video.toastJumped", { ts }));
           return true;
         }
@@ -5462,15 +5947,7 @@ ${clipMd}` : clipMd;
       if (!sources.length) return false;
       const pref = getPref();
       const best = pref && matchVideoByFingerprint(sources, pref) || sources[0];
-      if (best.kind === "video" && best.el) {
-        best.el.currentTime = sec;
-        playSafe(best.el);
-        st.lockedVideoState = { kind: "video", el: best.el };
-        showToast2(t2("video.toastJumped", { ts }));
-        return true;
-      }
-      if (best.kind === "iframe" && typeof best.frameId === "number" && await trySeekIframe(best.frameId, sec)) {
-        st.lockedVideoState = { kind: "iframe", iframeEl: best.iframeEl, frameId: best.frameId, frameUrl: best.frameUrl };
+      if ((await seekVideoSource(best, sec)).ok) {
         showToast2(t2("video.toastJumped", { ts }));
         return true;
       }
@@ -5486,7 +5963,7 @@ ${clipMd}` : clipMd;
       seekLockedOrBestVideo(sec);
       return true;
     }
-    return { isSameVideoPageUrl, triggerVideoScreenshot, seekLockedOrBestVideo, handleTimestampLinkClick };
+    return { isSameVideoPageUrl, triggerVideoScreenshot, seekLockedOrBestVideo, handleTimestampLinkClick, applyPendingUrlTimestampSeek, cancelPendingAutoSeek };
   }
 
   // src/content/editor/context-menu.js
@@ -12123,10 +12600,16 @@ ${clipMd}` : clipMd;
           return;
         }
         const tsLinkTop = e.target.closest ? e.target.closest("a.wn-link.wn-ts-link") : null;
-        if (tsLinkTop && handleTimestampLinkClick(tsLinkTop)) {
-          e.preventDefault();
-          e.stopPropagation();
-          return;
+        if (tsLinkTop) {
+          if (e.button === 0 && handleTimestampLinkClick(tsLinkTop)) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          if (tsLinkTop.classList.contains("wn-img-ts")) {
+            e.stopPropagation();
+            return;
+          }
         }
         const imgBtn = e.target.closest ? e.target.closest(".wn-img-btn") : null;
         if (imgBtn) {
@@ -12224,7 +12707,7 @@ ${clipMd}` : clipMd;
         }
         clearAtomicSelections();
         const tsLink = e.target.closest ? e.target.closest("a.wn-link.wn-ts-link") : null;
-        if (tsLink && handleTimestampLinkClick(tsLink)) {
+        if (tsLink && e.button === 0 && handleTimestampLinkClick(tsLink)) {
           e.preventDefault();
           e.stopPropagation();
           return;
@@ -14076,209 +14559,6 @@ ${clipMd}` : clipMd;
     return { mountStandardMarkdownEditor };
   }
 
-  // src/content/screenshot-overlay.js
-  function dataURLToBlob(dataURL) {
-    const parts = String(dataURL || "").split(";base64,");
-    const contentType = parts[0] && parts[0].includes(":") ? parts[0].split(":")[1] : "image/png";
-    const raw = window.atob(parts[1] || "");
-    const uInt8Array = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; ++i) {
-      uInt8Array[i] = raw.charCodeAt(i);
-    }
-    return new Blob([uInt8Array], { type: contentType });
-  }
-  function createScreenshotOverlayModule({ ICONS: ICONS2, showToast: showToast2, triggerVideoScreenshot }) {
-    function downloadBlob(blob) {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `webnote-ss-${Date.now()}.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 5e3);
-    }
-    function startScreenshotMode() {
-      const container = document.querySelector("#webnote-shadow-host");
-      if (!container) return;
-      const shadow = container.shadowRoot;
-      if (!shadow) return;
-      const old = shadow.querySelector(".wn-ss-overlay");
-      if (old) old.remove();
-      const overlay = document.createElement("div");
-      overlay.className = "wn-ss-overlay";
-      overlay.style.pointerEvents = "all";
-      let mode = "crop";
-      let dest = "clipboard";
-      overlay.innerHTML = `
-      <div class="wn-ss-tools">
-        <button class="wn-ss-tool active" data-m="crop" title="${t2("screenshot.crop")}">${ICONS2.crop}</button>
-        <button class="wn-ss-tool" data-m="target" title="${t2("screenshot.target")}">${ICONS2.target}</button>
-        <button class="wn-ss-tool" data-m="screen" title="${t2("screenshot.screen")}">${ICONS2.monitor}</button>
-        <div class="db-sep"></div>
-        <button class="wn-ss-tool" data-m="video" title="${t2("screenshot.video")}">${ICONS2.ctxVideo}</button>
-        <button class="wn-ss-tool" data-m="video-pick" title="${t2("screenshot.videoPick")}">${ICONS2.ctxVideoPick}</button>
-        <div class="db-sep"></div>
-        <button class="wn-ss-tool wn-ss-dest active" data-d="clipboard" title="${t2("screenshot.clipboard")}">${ICONS2.clipboard}</button>
-        <button class="wn-ss-tool wn-ss-dest" data-d="download" title="${t2("screenshot.download")}">${ICONS2.download}</button>
-        <div class="db-sep"></div>
-        <button class="wn-ss-tool wn-ss-close" title="${t2("screenshot.cancel")}">${ICONS2.close}</button>
-      </div>
-      <div class="wn-ss-hint">${t2("screenshot.hintCrop")}</div>
-      <div class="wn-ss-area" style="display:none; position:absolute; border:2px solid #6366f1; background:rgba(99,102,241,0.1); pointer-events:none;"></div>
-      <div class="wn-ss-target" style="display:none; position:absolute; border:2px solid #6366f1; background:rgba(99,102,241,0.2); pointer-events:none; z-index:2147483646;"></div>
-    `;
-      shadow.appendChild(overlay);
-      const tools = overlay.querySelectorAll(".wn-ss-tool[data-m]");
-      const hint = overlay.querySelector(".wn-ss-hint");
-      const areaEl = overlay.querySelector(".wn-ss-area");
-      const targetEl = overlay.querySelector(".wn-ss-target");
-      const destBtns = overlay.querySelectorAll(".wn-ss-dest");
-      destBtns.forEach((btn) => {
-        btn.onclick = (e) => {
-          e.stopPropagation();
-          dest = btn.dataset.d;
-          destBtns.forEach((b) => b.classList.toggle("active", b.dataset.d === dest));
-        };
-      });
-      const setMode = (m) => {
-        mode = m;
-        tools.forEach((t3) => t3.classList.toggle("active", t3.dataset.m === m));
-        hint.textContent = m === "crop" ? t2("screenshot.hintCrop") : m === "target" ? t2("screenshot.hintTarget") : t2("screenshot.hintScreen");
-        areaEl.style.display = "none";
-        targetEl.style.display = "none";
-      };
-      tools.forEach((t3) => {
-        t3.onclick = (e) => {
-          e.stopPropagation();
-          const m = t3.dataset.m;
-          if (m === "video" || m === "video-pick") {
-            overlay.remove();
-            triggerVideoScreenshot({ forcePicker: m === "video-pick" });
-            return;
-          }
-          setMode(m);
-        };
-      });
-      overlay.querySelector(".wn-ss-close").onclick = (e) => {
-        e.stopPropagation();
-        overlay.remove();
-      };
-      let isDragging = false;
-      let sX;
-      let sY;
-      overlay.addEventListener("mousedown", (e) => {
-        if (e.target.closest(".wn-ss-tools")) return;
-        if (e.target !== overlay && e.target !== areaEl) return;
-        if (mode === "screen") {
-          doCapture();
-          return;
-        }
-        if (mode === "target") return;
-        isDragging = true;
-        sX = e.clientX;
-        sY = e.clientY;
-        areaEl.style.left = sX + "px";
-        areaEl.style.top = sY + "px";
-        areaEl.style.width = "0px";
-        areaEl.style.height = "0px";
-        areaEl.style.display = "block";
-      });
-      overlay.addEventListener("mousemove", (e) => {
-        if (mode === "target") {
-          overlay.style.pointerEvents = "none";
-          const el = document.elementFromPoint(e.clientX, e.clientY);
-          overlay.style.pointerEvents = "all";
-          if (el && el.id !== "webnote-shadow-host" && el !== document.documentElement && el !== document.body) {
-            const r = el.getBoundingClientRect();
-            targetEl.style.left = r.left + "px";
-            targetEl.style.top = r.top + "px";
-            targetEl.style.width = r.width + "px";
-            targetEl.style.height = r.height + "px";
-            targetEl.style.display = "block";
-          } else {
-            targetEl.style.display = "none";
-          }
-        }
-        if (!isDragging) return;
-        const curX = e.clientX;
-        const curY = e.clientY;
-        const x = Math.min(sX, curX);
-        const y = Math.min(sY, curY);
-        const w = Math.abs(curX - sX);
-        const h = Math.abs(curY - sY);
-        areaEl.style.left = x + "px";
-        areaEl.style.top = y + "px";
-        areaEl.style.width = w + "px";
-        areaEl.style.height = h + "px";
-      });
-      overlay.addEventListener("mouseup", (e) => {
-        if (e.target.closest(".wn-ss-tools")) return;
-        if (mode === "target") {
-          overlay.style.pointerEvents = "none";
-          const el = document.elementFromPoint(e.clientX, e.clientY);
-          overlay.style.pointerEvents = "all";
-          if (el && el.id !== "webnote-shadow-host" && el !== document.documentElement && el !== document.body) {
-            const r2 = el.getBoundingClientRect();
-            if (r2.width > 5 && r2.height > 5) {
-              doCapture(r2.left, r2.top, r2.width, r2.height);
-            }
-          }
-          return;
-        }
-        if (!isDragging) return;
-        isDragging = false;
-        const r = areaEl.getBoundingClientRect();
-        if (r.width > 5 && r.height > 5) {
-          doCapture(r.left, r.top, r.width, r.height);
-        }
-      });
-      function doCapture(x, y, w, h) {
-        overlay.remove();
-        setTimeout(() => {
-          const isFullscreen = x === void 0 || y === void 0;
-          const dpr = window.devicePixelRatio || 1;
-          const msg = { action: "CAPTURE_VISIBLE" };
-          if (!isFullscreen) {
-            msg.crop = { x, y, w, h, dpr };
-          }
-          chrome.runtime.sendMessage(msg, (res) => {
-            if (!res || !res.dataUrl) {
-              console.error("[WebNote] Capture failed or no dataUrl");
-              return;
-            }
-            handleResult(res.dataUrl);
-          });
-        }, 150);
-      }
-      async function handleResult(dataUrl) {
-        if (dest === "clipboard") {
-          window.focus();
-          try {
-            const blob = dataURLToBlob(dataUrl);
-            const item = new ClipboardItem({ [blob.type]: blob });
-            await navigator.clipboard.write([item]);
-            showToast2(t2("screenshot.copiedToast"));
-          } catch (err) {
-            console.error("[WebNote] Clipboard error:", err);
-            try {
-              const blob = dataURLToBlob(dataUrl);
-              downloadBlob(blob);
-            } catch (_) {
-            }
-          }
-        } else {
-          try {
-            const blob = dataURLToBlob(dataUrl);
-            downloadBlob(blob);
-          } catch (_) {
-          }
-        }
-      }
-    }
-    return { startScreenshotMode };
-  }
-
   // src/content/index.js
   (() => {
     "use strict";
@@ -14612,6 +14892,7 @@ ${clipMd}` : clipMd;
         initNavigationWatchers();
         updatePinnedPositions();
         initDone = true;
+        applyPendingUrlTimestampSeek();
         console.log(`[WebNote] v${chrome.runtime.getManifest().version} ready`);
       } catch (e) {
         window.hasWebNoteInjected = false;
@@ -18093,6 +18374,10 @@ ${clipMd}` : clipMd;
         hlKeepAliveObserver = null;
       }
       try {
+        cancelPendingAutoSeek();
+      } catch (_) {
+      }
+      try {
         endOnboardingTour({ markDone: false, keepDemoNote: false });
       } catch (_) {
       }
@@ -18115,8 +18400,12 @@ ${clipMd}` : clipMd;
         return;
       }
       const nextNorm = normUrl(location.href);
-      if (nextNorm === lastNormUrl) return;
+      if (nextNorm === lastNormUrl) {
+        applyPendingUrlTimestampSeek();
+        return;
+      }
       lastNormUrl = nextNorm;
+      lockedVideoState = null;
       scrollContainerCache.clear();
       annotationHistory.releaseOwnership();
       urlExclusionOverridden = false;
@@ -18132,6 +18421,7 @@ ${clipMd}` : clipMd;
       renderDrawings(true);
       updateSidebarList();
       updateBadge();
+      applyPendingUrlTimestampSeek();
     }
     async function refreshFromStorage() {
       if (!isExtensionContextValid()) {
@@ -18311,7 +18601,9 @@ ${clipMd}` : clipMd;
       isSameVideoPageUrl,
       triggerVideoScreenshot,
       seekLockedOrBestVideo,
-      handleTimestampLinkClick
+      handleTimestampLinkClick,
+      applyPendingUrlTimestampSeek,
+      cancelPendingAutoSeek
     } = createVideoModule({
       state,
       applyPageNotesVisibility,

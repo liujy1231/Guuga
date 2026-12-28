@@ -343,7 +343,7 @@ function dataURLToBlob(dataURL) {
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
   let binary = '';
-  const chunkSize = 65536;
+  const chunkSize = 8192;
   for (let i = 0; i < bytes.byteLength; i += chunkSize) {
     binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
   }
@@ -503,7 +503,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       };
     }
     if (mode === 'seek') {
-      if (best) { best.currentTime = arg; best.play().catch(() => {}); }
+      if (!best) return false;
+      const dur = Number(best.duration);
+      best.currentTime = Number.isFinite(dur) && dur > 0 ? Math.min(arg, dur) : arg;
+      const p = best.play?.();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
       return true;
     }
     if (!best) return { error: 'No video in frame' };
@@ -566,8 +570,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!tabId || typeof frameId !== 'number') { sendResponse({ ok: false }); return; }
     (async () => {
       try {
-        await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: runIframeVideoTask, args: ['seek', Math.max(0, Number(msg.seconds) || 0)] });
-        sendResponse({ ok: true });
+        const results = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: runIframeVideoTask, args: ['seek', Math.max(0, Number(msg.seconds) || 0)] });
+        sendResponse({ ok: Boolean(results?.[0]?.result) });
       } catch (e) {
         sendResponse({ ok: false, error: e?.message || 'Seek failed' });
       }
@@ -576,44 +580,36 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'CAPTURE_VISIBLE') {
-    chrome.tabs.captureVisibleTab(null, { format: 'png' }, (dataUrl) => {
-      if (!dataUrl) {
-        sendResponse({ error: 'Failed to capture tab' });
-        return;
-      }
-      if (msg.crop) {
-        (async () => {
-          let bitmap = null;
-          try {
-            const { x, y, w, h, dpr } = msg.crop;
-            const scale = Number.isFinite(Number(dpr)) && Number(dpr) > 0 ? Math.min(4, Number(dpr)) : 1;
-            const rx = Math.max(0, Math.round(Number(x) * scale));
-            const ry = Math.max(0, Math.round(Number(y) * scale));
-            const rw = Math.round(Number(w) * scale);
-            const rh = Math.round(Number(h) * scale);
-            if (!Number.isFinite(rw) || !Number.isFinite(rh) || rw <= 0 || rh <= 0 || rw > 16384 || rh > 16384) {
-              throw new Error('Invalid crop dimensions');
-            }
-            const blob = dataURLToBlob(dataUrl);
-            bitmap = await createImageBitmap(blob);
-            const canvas = new OffscreenCanvas(rw, rh);
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(bitmap, rx, ry, rw, rh, 0, 0, rw, rh);
-            const croppedBlob = await canvas.convertToBlob({ type: 'image/png' });
-            const base64 = arrayBufferToBase64(await croppedBlob.arrayBuffer());
-            sendResponse({ dataUrl: `data:image/png;base64,${base64}` });
-          } catch (e) {
-            console.error('[WebNote] Offscreen crop error:', e);
-            sendResponse({ dataUrl });
-          } finally {
-            if (bitmap) {
-              try { bitmap.close(); } catch (_) {}
-            }
-          }
-        })();
-      } else {
-        sendResponse({ dataUrl });
-      }
+    chrome.tabs.captureVisibleTab(sender.tab?.windowId ?? null, { format: 'png' }, (dataUrl) => {
+      if (!dataUrl) { sendResponse({ error: 'Failed to capture tab' }); return; }
+      if (!msg.crop) { sendResponse({ dataUrl }); return; }
+      (async () => {
+        let bitmap = null;
+        try {
+          const { x, y, w, h, dpr } = msg.crop;
+          bitmap = await createImageBitmap(dataURLToBlob(dataUrl));
+          const vpW = Number(msg.viewport?.w), vpH = Number(msg.viewport?.h);
+          const scale = Number.isFinite(Number(dpr)) && Number(dpr) > 0 ? Math.min(4, Number(dpr)) : 1;
+          const sx = Number.isFinite(vpW) && vpW > 0 ? (bitmap.width / vpW) : scale;
+          const sy = Number.isFinite(vpH) && vpH > 0 ? (bitmap.height / vpH) : scale;
+          const rx = Math.max(0, Math.min(bitmap.width - 1, Math.round(Number(x) * sx)));
+          const ry = Math.max(0, Math.min(bitmap.height - 1, Math.round(Number(y) * sy)));
+          const rw = Math.min(bitmap.width - rx, Math.round(Number(w) * sx));
+          const rh = Math.min(bitmap.height - ry, Math.round(Number(h) * sy));
+          if (!Number.isFinite(rw) || !Number.isFinite(rh) || rw <= 0 || rh <= 0 || rw > 16384 || rh > 16384) throw new Error('Invalid crop dimensions');
+          const canvas = new OffscreenCanvas(rw, rh);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('OffscreenCanvas 2d context unavailable');
+          ctx.drawImage(bitmap, rx, ry, rw, rh, 0, 0, rw, rh);
+          const base64 = arrayBufferToBase64(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer());
+          sendResponse({ dataUrl: `data:image/png;base64,${base64}`, cropped: true });
+        } catch (e) {
+          console.error('[WebNote] Offscreen crop error:', e);
+          sendResponse({ dataUrl, cropped: false, cropError: e?.message || 'crop failed' });
+        } finally {
+          if (bitmap) try { bitmap.close(); } catch (_) {}
+        }
+      })();
     });
     return true;
   }

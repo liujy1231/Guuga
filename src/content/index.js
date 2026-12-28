@@ -410,6 +410,7 @@ async function init() {
     initNavigationWatchers();
     updatePinnedPositions();
     initDone = true;
+    applyPendingUrlTimestampSeek();
     console.log(`[WebNote] v${chrome.runtime.getManifest().version} ready`);
   } catch (e) {
     window.hasWebNoteInjected = false;
@@ -3997,6 +3998,7 @@ function cleanupOnContextInvalidated() {
   if (hlKeepAliveDebounce) { clearTimeout(hlKeepAliveDebounce); hlKeepAliveDebounce = null; }
   if (hostObserver) { try { hostObserver.disconnect(); } catch (_) {} hostObserver = null; }
   if (hlKeepAliveObserver) { try { hlKeepAliveObserver.disconnect(); } catch (_) {} hlKeepAliveObserver = null; }
+  try { cancelPendingAutoSeek(); } catch (_) {}
   try { endOnboardingTour({ markDone: false, keepDemoNote: false }); } catch (_) {}
   if (shadow) {
     shadow.querySelectorAll('.webnote-sticky').forEach(destroyNoteElement);
@@ -4014,8 +4016,12 @@ function checkUrlChange() {
     return;
   }
   const nextNorm = normUrl(location.href);
-  if (nextNorm === lastNormUrl) return;
+  if (nextNorm === lastNormUrl) {
+    applyPendingUrlTimestampSeek();
+    return;
+  }
   lastNormUrl = nextNorm;
+  lockedVideoState = null;
   scrollContainerCache.clear();
   annotationHistory.releaseOwnership();
   urlExclusionOverridden = false;
@@ -4031,6 +4037,7 @@ function checkUrlChange() {
   renderDrawings(true);
   updateSidebarList();
   updateBadge();
+  applyPendingUrlTimestampSeek();
 }
 
 async function refreshFromStorage() {
@@ -4127,6 +4134,8 @@ function initNavigationWatchers() {
     triggerVideoScreenshot,
     seekLockedOrBestVideo,
     handleTimestampLinkClick,
+    applyPendingUrlTimestampSeek,
+    cancelPendingAutoSeek,
   } = createVideoModule({
     state,
     applyPageNotesVisibility,

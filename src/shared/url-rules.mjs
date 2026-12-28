@@ -1,15 +1,20 @@
 // Pure URL normalization, restriction checks, and video timestamp URL helpers.
 // Single source of truth shared by content script, background service worker, popup, and Node tests.
 
+export function isSpaHashRoute(hash) {
+  const h = String(hash || '');
+  return h.length > 1 && h.includes('/') && !/^#(?:wn-t|t)=/i.test(h);
+}
+
 export function normUrl(u) {
   try {
     const x = new URL(u);
-    const h = x.hash || '';
+    // Avoid re-encoding ordinary query strings unless wn-t is present.
+    if (x.searchParams.has('wn-t')) x.searchParams.delete('wn-t');
     // Preserve SPA hash routes containing a path segment (e.g. #inbox/msgId, #/app/123, #!/route)
     // while stripping plain document fragment anchors (#section, #top) and video timestamp hashes (#wn-t=...).
-    const isHashRoute = h.length > 1 && h.includes('/') && !/^#(?:wn-t|t)=/i.test(h);
-    if (isHashRoute) {
-      x.hash = h.replace(/\/+$/, '');
+    if (isSpaHashRoute(x.hash)) {
+      x.hash = x.hash.replace(/\/+$/, '');
       return x.toString();
     }
     x.hash = '';
@@ -46,13 +51,23 @@ export function buildVideoTimestampUrl(pageUrl, seconds) {
     const u = new URL(pageUrl);
     const host = u.hostname.toLowerCase();
     if (host.includes('youtube.com') || host.includes('youtu.be')) {
+      if (u.searchParams.has('wn-t')) u.searchParams.delete('wn-t');
+      if (/^#wn-t=/i.test(u.hash || '')) u.hash = '';
       u.searchParams.set('t', `${sec}s`);
       return u.toString();
     }
     if (host.includes('bilibili.com')) {
+      if (u.searchParams.has('wn-t')) u.searchParams.delete('wn-t');
+      if (/^#wn-t=/i.test(u.hash || '')) u.hash = '';
       u.searchParams.set('t', String(sec));
       return u.toString();
     }
+    if (isSpaHashRoute(u.hash)) {
+      // Preserve SPA hash route episode identifiers; carry WebNote seek time in query.
+      u.searchParams.set('wn-t', String(sec));
+      return u.toString();
+    }
+    if (u.searchParams.has('wn-t')) u.searchParams.delete('wn-t');
     u.hash = `wn-t=${sec}`;
     return u.toString();
   } catch (_) {
@@ -60,13 +75,36 @@ export function buildVideoTimestampUrl(pageUrl, seconds) {
   }
 }
 
+export function extractVideoTimestampFromUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const hm = (u.hash || '').match(/^#wn-t=(\d+(?:\.\d+)?)$/i);
+    if (hm) {
+      const n = Number(hm[1]);
+      if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+    }
+    const qv = u.searchParams.get('wn-t');
+    if (qv !== null && /^\d+(?:\.\d+)?$/.test(qv.trim())) {
+      const n = Number(qv.trim());
+      if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
 export function stripVideoTimeParam(rawUrl, baseUrl) {
   try {
     const u = baseUrl ? new URL(rawUrl, baseUrl) : new URL(rawUrl);
-    u.searchParams.delete('t');
-    u.searchParams.delete('start');
-    if (/^#?(?:wn-t|t)=/i.test(u.hash || '')) u.hash = '';
-    else u.hash = '';
+    for (const k of ['t', 'start', 'wn-t']) {
+      if (u.searchParams.has(k)) u.searchParams.delete(k);
+    }
+    if (isSpaHashRoute(u.hash)) {
+      u.hash = u.hash.replace(/\/+$/, '');
+      return u.toString();
+    }
+    u.hash = '';
     return u.toString().replace(/\/$/, '');
   } catch (_) {
     return normUrl(rawUrl || '');

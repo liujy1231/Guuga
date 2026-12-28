@@ -2103,10 +2103,17 @@ function mountStandardMarkdownEditor(noteEl, nb, note) {
 
     // Handle timestamp click inside paired video screenshot items before image frame selection
     const tsLinkTop = e.target.closest ? e.target.closest('a.wn-link.wn-ts-link') : null;
-    if (tsLinkTop && handleTimestampLinkClick(tsLinkTop)) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
+    if (tsLinkTop) {
+      if (e.button === 0 && handleTimestampLinkClick(tsLinkTop)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (tsLinkTop.classList.contains('wn-img-ts')) {
+        // Cross-episode/page or non-primary click: bypass .wn-img-block selection so native <a> navigation works.
+        e.stopPropagation();
+        return;
+      }
     }
 
     // Handle Atomic Image Block buttons & selection (NEVER expand into raw base64!)
@@ -2215,7 +2222,7 @@ function mountStandardMarkdownEditor(noteEl, nb, note) {
     clearAtomicSelections();
 
     const tsLink = e.target.closest ? e.target.closest('a.wn-link.wn-ts-link') : null;
-    if (tsLink && handleTimestampLinkClick(tsLink)) {
+    if (tsLink && e.button === 0 && handleTimestampLinkClick(tsLink)) {
       e.preventDefault();
       e.stopPropagation();
       return;
