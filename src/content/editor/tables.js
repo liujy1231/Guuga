@@ -1,263 +1,31 @@
 import { ICONS } from '../icons.js';
 import { state, hooks, t } from '../state.js';
 import {
-  WN_TABLE_MAX_ROWS, WN_TABLE_MAX_COLS, isTableOversized,
-  decodeHtmlEntitiesSafe, escapeCellPipesOutsideMath, escapeTableCellMd,
-  isTableSeparatorLine, splitTableRow, parseTableAlign, alignToSep,
-  escapeHtml,
+  WN_TABLE_MAX_ROWS, WN_TABLE_MAX_COLS,
+  escapeTableCellMd, alignToSep, escapeHtml,
 } from '../parsers.js';
 import { renderInlineTextToNodes } from './inline-tokens.js';
+import {
+  isHiddenDomElement,
+  isLikelyLayoutTable,
+  extractCleanCellMarkdown,
+  detectCellAlign,
+  convertHtmlTableElementToGfm,
+  parseHtmlTablesToMarkdown,
+} from './table-extract.js';
+export {
+  isHiddenDomElement,
+  isLikelyLayoutTable,
+  extractCleanCellMarkdown,
+  detectCellAlign,
+  convertHtmlTableElementToGfm,
+  parseHtmlTablesToMarkdown,
+};
 
 const showToast = (...a) => hooks.showToast(...a);
-const extractFormulaTexFromElement = (...a) => hooks.extractFormulaTexFromElement(...a);
 
 export function notifyOversizedTable(rowCount, colCount) {
   showToast(t('table.oversized', { rows: rowCount, cols: colCount, maxRows: WN_TABLE_MAX_ROWS, maxCols: WN_TABLE_MAX_COLS }));
-}
-
-export function isHiddenDomElement(el) {
-  if (!el || el.nodeType !== 1) return false;
-  if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') return true;
-  const cls = (el.getAttribute('class') || '').toLowerCase();
-  if (/\b(?:sr-only|visually-hidden|visuallyhidden|screen-reader-text)\b/.test(cls)) return true;
-  const style = (el.getAttribute('style') || '').toLowerCase().replace(/\s+/g, '');
-  if (!style) return false;
-  if (/display:none/.test(style) || /visibility:hidden/.test(style) || /mso-hide:all/.test(style)) return true;
-  if (/(?:^|;)width:0(?:px|pt|%)?(?:;|$)/.test(style) || /(?:^|;)height:0(?:px|pt|%)?(?:;|$)/.test(style)) return true;
-  return false;
-}
-
-export function isLikelyLayoutTable(tableEl) {
-  if (!tableEl) return true;
-  const role = (tableEl.getAttribute('role') || '').toLowerCase();
-  if (role === 'presentation' || role === 'none') return true;
-  const rows = Array.from(tableEl.querySelectorAll('tr')).filter(tr => tr.closest('table') === tableEl && !isHiddenDomElement(tr));
-  if (rows.length === 0) return true;
-  const maxCols = Math.max(...rows.map(tr => Array.from(tr.children).filter(c => (c.tagName === 'TH' || c.tagName === 'TD') && !isHiddenDomElement(c)).length));
-  if (maxCols <= 1 && !tableEl.querySelector('th')) {
-    const hasBlockWidgets = !!tableEl.querySelector('table, form, nav, header, footer, article');
-    if (hasBlockWidgets || rows.length > 4) return true;
-  }
-  return false;
-}
-
-export function extractCleanCellMarkdown(cellEl, baseUrl) {
-  if (!cellEl) return '';
-  const extractNode = (node) => {
-    if (!node) return '';
-    if (node.nodeType === 3) return decodeHtmlEntitiesSafe(node.textContent);
-    if (node.nodeType !== 1) return '';
-    if (node.hasAttribute('hidden')) return '';
-    const nodeStyle = (node.getAttribute('style') || '').toLowerCase().replace(/\s+/g, '');
-    if (/display:none|visibility:hidden|mso-hide:all/.test(nodeStyle)) return '';
-    const formula = extractFormulaTexFromElement(node);
-    if (formula && formula.tex) return `$${formula.tex}$`;
-    if (isHiddenDomElement(node)) return '';
-    const tag = node.tagName.toUpperCase();
-    if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'IFRAME'].includes(tag)) return '';
-    if (tag === 'INPUT') {
-      const tp = (node.getAttribute('type') || '').toLowerCase();
-      if (tp === 'checkbox') return node.hasAttribute('checked') ? '☑ ' : '☐ ';
-      return '';
-    }
-    if (tag === 'SVG') {
-      const aria = `${node.getAttribute('aria-label') || ''} ${node.getAttribute('class') || ''}`.toLowerCase();
-      if (/check|tick|success|yes/.test(aria)) return '✓ ';
-      if (/cross|close|fail|no|times/.test(aria)) return '✗ ';
-      return '';
-    }
-    if (tag === 'BR') return '\n';
-  if (tag === 'DIV' && /line-?break/i.test(typeof node.className === 'string' ? node.className : '') && !node.textContent.trim() && !node.children.length) return '\n';
-    if ((node.classList?.contains('katex-html') && node.parentElement?.querySelector?.('.katex-mathml, math, annotation')) ||
-        node.classList?.contains('MathJax_Preview') || tag === 'MJX-MATH') return '';
-    if (tag === 'TABLE') {
-      const nestedRows = Array.from(node.querySelectorAll('tr')).filter(tr => tr.closest('table') === node && !isHiddenDomElement(tr));
-      return nestedRows.map(tr =>
-        Array.from(tr.children)
-          .filter(c => (c.tagName === 'TH' || c.tagName === 'TD') && !isHiddenDomElement(c))
-          .map(c => extractNode(c).replace(/\s*\n+\s*/g, ' ').trim())
-          .filter(Boolean)
-          .join(': ')
-      ).filter(Boolean).join('\n');
-    }
-    if (tag === 'A') {
-      const inner = Array.from(node.childNodes).map(extractNode).join('').trim();
-      const rawHref = (node.getAttribute('href') || '').trim();
-      if (!rawHref || /^(?:javascript:|#)/i.test(rawHref)) return inner;
-      let absHref = rawHref;
-      try { absHref = new URL(rawHref, baseUrl || (typeof location !== 'undefined' ? location.href : undefined)).href; } catch (_) {}
-      return (inner && /^https?:\/\//i.test(absHref)) ? `[${inner}](${absHref})` : inner;
-    }
-    if (tag === 'IMG') {
-      const alt = (node.getAttribute('alt') || '').trim();
-      return alt || '';
-    }
-    if (tag === 'CODE') {
-      const txt = node.textContent.trim();
-      return txt ? `\`${txt}\`` : '';
-    }
-    const inner = Array.from(node.childNodes).map(extractNode).join('');
-    if ((tag === 'STRONG' || tag === 'B') && inner.trim()) return `**${inner.trim()}**`;
-    if ((tag === 'EM' || tag === 'I') && inner.trim()) return `*${inner.trim()}*`;
-    if ((tag === 'DEL' || tag === 'S') && inner.trim()) return `~~${inner.trim()}~~`;
-    if (['P', 'DIV', 'LI'].includes(tag) && inner.trim()) return `\n${inner.trim()}\n`;
-    return inner;
-  };
-
-  let raw = extractNode(cellEl);
-  raw = decodeHtmlEntitiesSafe(raw)
-    .replace(/\u00A0/g, ' ')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n[ \t]+/g, '\n')
-    .replace(/\n{2,}/g, '\n')
-    .trim();
-  return escapeTableCellMd(raw);
-}
-
-export function detectCellAlign(cellEl) {
-  const attrAlign = (cellEl.getAttribute('align') || '').toLowerCase();
-  if (['left', 'center', 'right'].includes(attrAlign)) return attrAlign;
-  const style = (cellEl.getAttribute('style') || '').toLowerCase();
-  const m = style.match(/text-align\s*:\s*(left|center|right)/);
-  return m ? m[1] : null;
-}
-
-export function convertHtmlTableElementToGfm(tableEl, baseUrl) {
-  if (!tableEl || isLikelyLayoutTable(tableEl)) return null;
-  const colTags = Array.from(tableEl.querySelectorAll('colgroup > col, col')).filter(c => c.closest('table') === tableEl);
-  const hiddenColIndices = new Set();
-  let colPos = 0;
-  colTags.forEach((col) => {
-    const span = Math.max(1, parseInt(col.getAttribute('span') || '1', 10) || 1);
-    if (isHiddenDomElement(col)) {
-      for (let k = 0; k < span; k++) hiddenColIndices.add(colPos + k);
-    }
-    colPos += span;
-  });
-
-  const trs = Array.from(tableEl.querySelectorAll('tr')).filter(tr => tr.closest('table') === tableEl && !isHiddenDomElement(tr));
-  if (!trs.length) return null;
-
-  const grid = [];
-  const gridMeta = [];
-  const colAligns = [];
-  let maxCols = 0;
-
-  trs.forEach((tr, rIdx) => {
-    if (!grid[rIdx]) { grid[rIdx] = []; gridMeta[rIdx] = []; }
-    let cIdx = 0;
-    const cells = Array.from(tr.children).filter(c => (c.tagName === 'TH' || c.tagName === 'TD') && !isHiddenDomElement(c));
-    if (cells.length === 0) return;
-
-    const isInThead = !!tr.closest('thead');
-    const allTh = cells.every(c => c.tagName === 'TH');
-    cells.forEach((cell) => {
-      while (grid[rIdx][cIdx] !== undefined) cIdx++;
-      const rowspan = Math.max(1, Math.min(30, parseInt(cell.getAttribute('rowspan') || '1', 10) || 1));
-      const colspan = Math.max(1, Math.min(30, parseInt(cell.getAttribute('colspan') || '1', 10) || 1));
-      const text = extractCleanCellMarkdown(cell, baseUrl);
-      const align = detectCellAlign(cell);
-      if (align && !colAligns[cIdx]) colAligns[cIdx] = align;
-
-      for (let dr = 0; dr < rowspan; dr++) {
-        for (let dc = 0; dc < colspan; dc++) {
-          const rr = rIdx + dr;
-          const cc = cIdx + dc;
-          if (!grid[rr]) { grid[rr] = []; gridMeta[rr] = []; }
-          const isHeaderCell = isInThead || allTh || cell.tagName === 'TH';
-          // Top-left holds value; spanned header cells propagate label for vertical header merge; spanned body cells leave blank padding
-          grid[rr][cc] = (dr === 0 && dc === 0) ? text : (isHeaderCell ? text : '');
-          gridMeta[rr][cc] = { isHeader: isHeaderCell, isOrigin: dr === 0 && dc === 0 };
-        }
-      }
-      cIdx += colspan;
-      if (cIdx > maxCols) maxCols = cIdx;
-    });
-  });
-
-  const activeEntries = grid.map((row, r) => (row && row.some(v => v !== undefined) ? { row, meta: gridMeta[r] || [] } : null)).filter(Boolean);
-  const activeRows = activeEntries.map(e => e.row);
-  const activeMeta = activeEntries.map(e => e.meta);
-  if (!activeRows.length || maxCols === 0) return null;
-
-  const keptColIndices = [];
-  for (let c = 0; c < maxCols; c++) {
-    if (!hiddenColIndices.has(c)) keptColIndices.push(c);
-  }
-  const colCount = keptColIndices.length;
-  if (colCount === 0) return null;
-
-  // Determine how many top rows are header rows
-  let headerRowCount = 0;
-  for (let r = 0; r < activeRows.length; r++) {
-    const metaRow = activeMeta[r] || [];
-    const hasCells = metaRow.some(Boolean);
-    if (hasCells && metaRow.every(m => !m || m.isHeader)) {
-      headerRowCount = r + 1;
-    } else {
-      break;
-    }
-  }
-  if (headerRowCount === 0) headerRowCount = 1;
-  if (headerRowCount >= activeRows.length && activeRows.length > 1) headerRowCount = activeRows.length - 1;
-
-  const totalLogicalRows = 1 + Math.max(0, activeRows.length - headerRowCount);
-  if (isTableOversized(totalLogicalRows, colCount)) {
-    return { oversized: true, rows: totalLogicalRows, cols: colCount };
-  }
-
-  // Merge multi-row headers into single clean GFM header row ("Parent · Child")
-  const headers = keptColIndices.map((origCol) => {
-    const parts = [];
-    for (let r = 0; r < headerRowCount; r++) {
-      const val = (activeRows[r]?.[origCol] || '').trim();
-      if (val && parts[parts.length - 1] !== val) parts.push(val);
-    }
-    return parts.join(' · ') || '';
-  });
-
-  const aligns = keptColIndices.map(origCol => colAligns[origCol] || 'left');
-  const bodyRows = activeRows.slice(headerRowCount).map(row =>
-    keptColIndices.map(origCol => (row?.[origCol] ?? ''))
-  );
-  if (bodyRows.length === 0) bodyRows.push(Array(colCount).fill(''));
-
-  const gfm = [
-    `| ${headers.join(' | ')} |`,
-    `| ${aligns.map(alignToSep).join(' | ')} |`,
-    ...bodyRows.map(r => `| ${r.join(' | ')} |`)
-  ].join('\n');
-
-  return { gfm, rows: totalLogicalRows, cols: colCount };
-}
-
-export function parseHtmlTablesToMarkdown(rawHtml, fallbackBaseUrl = '') {
-  if (!rawHtml || typeof rawHtml !== 'string') return null;
-  let baseUrl = fallbackBaseUrl || (typeof location !== 'undefined' ? location.href : '');
-  const srcM = rawHtml.match(/SourceURL:([^\r\n]+)/i);
-  if (srcM && srcM[1]) {
-    try { baseUrl = new URL(srcM[1].trim()).href; } catch (_) {}
-  }
-  let html = rawHtml;
-  if (!/<table\b/i.test(html) && /<(?:tr|td|th)\b/i.test(html)) {
-    html = `<table><tbody>${html}</tbody></table>`;
-  }
-  if (!/<table\b/i.test(html)) return null;
-  try {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    const topTables = Array.from(doc.body.querySelectorAll('table')).filter(t => !t.parentElement?.closest('table'));
-    if (!topTables.length) return null;
-    const chunks = [];
-    for (const tbl of topTables) {
-      const res = convertHtmlTableElementToGfm(tbl, baseUrl);
-      if (res?.oversized) return res;
-      if (res?.gfm) chunks.push(res.gfm);
-    }
-    if (!chunks.length) return null;
-    return { gfm: chunks.join('\n\n') };
-  } catch (_) {
-    return null;
-  }
 }
 
 export function renderTableCellContent(cell, md) {

@@ -12,15 +12,17 @@ export const MAX_MODULE_LINES = 500;
 // Shrink-only ceilings for legacy/transitional large files; all other src/ modules must stay <= 500 lines.
 export const RATCHET_CEILINGS = {
   // Legacy top-level orchestrator & extension pages (shrink-only)
-  'src/content/index.js': 4450,
+  'src/content/index.js': 3300,
   'dashboard.js': 1025,
   'background.js': 700,
+  'assets/wn-render.js': 1000,
+  'assets/wn-dashboard-export.js': 800,
+  'assets/wn-asset-db.js': 300,
   // Transitional extracted modules currently > 500 lines (shrink toward <= 500)
-  'src/content/editor/mount-editor.js': 4300,
-  'src/content/clipping.js': 1550,
-  'src/content/editor/context-menu.js': 1050,
+  'src/content/editor/mount-editor.js': 1180,
+  'src/content/clipping.js': 1280,
+  'src/content/editor/context-menu.js': 850,
   'src/content/video.js': 560,
-  'src/content/editor/tables.js': 550,
 };
 
 export const FORBIDDEN_SHARED_GLOBALS = [
@@ -42,7 +44,15 @@ export const L1_FOUNDATION = new Set([
 
 export const PROTECTED_CORE_HELPERS = ['normUrl', 'isRestrictedUrl', 'normalizeBareLatexInTex', 'normalizeMarkdownMathForObsidian'];
 
-const DEFAULT_RUNTIME_SCRIPTS = ['background.js', 'popup.js', 'dashboard.js', 'offscreen.js'];
+const DEFAULT_RUNTIME_SCRIPTS = [
+  'background.js',
+  'popup.js',
+  'dashboard.js',
+  'offscreen.js',
+  'assets/wn-render.js',
+  'assets/wn-dashboard-export.js',
+  'assets/wn-asset-db.js',
+];
 
 function toRel(root, absPath) {
   return path.relative(root, absPath).replace(/\\/g, '/');

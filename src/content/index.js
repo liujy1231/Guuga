@@ -1,8 +1,7 @@
 // Entry point for WebNote content script (bundled to content.js via esbuild)
 import { ICONS, NOTE_COLORS } from './icons.js';
-import { state, hooks, t, getLocale, setLocaleFromPref } from './state.js';
+import { state, hooks, t, getLocale, setLocaleFromPref, normalizeShortcutKey } from './state.js';
 import { createOnboardingTour } from './onboarding-tour.js';
-import { getTourDemoTitle, getTourDemoContent } from './onboarding-steps.js';
 import {
   WN_TABLE_MAX_ROWS, WN_TABLE_MAX_COLS, isTableOversized,
   normUrl, escapeHtml, markdownToPlainPreview, legacyHtmlToMarkdown,
@@ -52,12 +51,16 @@ import {
   queryAllHighlightEls, hasHighlightInDom,
 } from './highlighter.js';
 import {
-  getWindowScrollOffset, findScrollContainerAtPoint, findScrollContainerForRect,
-  getScrollContainerSelector, resolveScrollContainer,
+  getWindowScrollOffset, findScrollContainerForRect,
+  resolveScrollContainer,
   computePinnedAnchor, computePinnedViewportPos, computePinnedContainerClip,
-  promoteDrawingIfCrossesContainer,
 } from './scroll-anchor.js';
 import { createAnnotationUndoController } from './annotation-history.js';
+import { createStorageSyncController } from './storage-sync.js';
+import { createDrawingRenderer } from './drawing-renderer.js';
+import { setupDrawingToolbar } from './drawing-toolbar.js';
+import { setupDrawingSurface } from './drawing-surface.js';
+import { scheduleShadowClipboardKeydownFallback } from './editor/selection-ops.js';
 import { createEditorMounter } from './editor/mount-editor.js';
 import { dataURLToBlob, createScreenshotOverlayModule } from './screenshot-overlay.js';
 
@@ -119,7 +122,6 @@ let selectedDrawingId = null;
 let toolbarState = { x: null, y: 20, min: true, vert: false, hidden: false };
 let onboardingPending = false;
 let onboardingDone = true;
-let lastShadowPasteSeq = 0;
 
 function insertPlainTextIntoControl(ctrl, rawText) {
   if (!ctrl || ctrl.readOnly || ctrl.disabled || typeof rawText !== 'string' || !rawText) return false;
@@ -142,9 +144,7 @@ function insertPlainTextIntoControl(ctrl, rawText) {
 function bindShadowClipboardShield(sh) {
   if (!sh || sh._wnClipShieldBound) return;
   sh._wnClipShieldBound = true;
-  sh.addEventListener('paste', () => {
-    lastShadowPasteSeq += 1;
-  }, true);
+  sh.addEventListener('paste', () => { state.lastShadowPasteSeq += 1; }, true);
   sh.addEventListener('paste', (e) => {
     e.stopPropagation();
     const t = e.target;
@@ -153,12 +153,8 @@ function bindShadowClipboardShield(sh) {
       if (plain) insertPlainTextIntoControl(t, plain);
     }
   });
-  sh.addEventListener('copy', (e) => {
-    e.stopPropagation();
-  });
-  sh.addEventListener('cut', (e) => {
-    e.stopPropagation();
-  });
+  sh.addEventListener('copy', (e) => { if (!e.defaultPrevented && (e.target?.tagName === 'INPUT' || e.target?.tagName === 'TEXTAREA')) state.lastShadowCopySeq += 1; e.stopPropagation(); });
+  sh.addEventListener('cut', (e) => { if (!e.defaultPrevented && (e.target?.tagName === 'INPUT' || e.target?.tagName === 'TEXTAREA')) state.lastShadowCutSeq += 1; e.stopPropagation(); });
 }
 let onboardingTourActive = false;
 let onboardingTourState = null;
@@ -175,7 +171,6 @@ let contextInvalidated = false;
 const isExtensionContextValid = () => !contextInvalidated && !!chrome?.runtime?.id;
 let hostCssReady = false;
 let cachedContentCssText = null;
-let lastRenderedDrawingsKey = '';
 let scrollSyncRaf = null;
 const scrollContainerCache = new Map();
 
@@ -2279,7 +2274,7 @@ window.addEventListener('keydown', async e => {
   if (!inShadowHost && selectedFormulaEl && selectedFormulaEl.isConnected) {
     if (e.key === 'Escape') {
       clearSelectedFormulaBox();
-    } else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'c') {
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey && normalizeShortcutKey(e) === 'c') {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.toString().trim().length === 0) {
         const parsed = extractFormulaTexFromElement(selectedFormulaEl);
@@ -2295,35 +2290,15 @@ window.addEventListener('keydown', async e => {
     }
   }
 
-  const shActive = inShadowHost ? shadow?.activeElement : null;
-  const isTextCtrl = !!(shActive && (shActive.tagName === 'INPUT' || shActive.tagName === 'TEXTAREA'));
-  const inShadowEditable = !!(shActive && (shActive.isContentEditable || isTextCtrl));
-
-  // Fallback when host page intercepts Ctrl+V / Cmd+V / Shift+Insert in keydown or window-capture paste
-  if (inShadowEditable && !(isTextCtrl && (shActive.readOnly || shActive.disabled))) {
-    const kLow = (e.key || '').toLowerCase();
-    const isModV = (e.ctrlKey || e.metaKey) && !e.altKey && kLow === 'v';
-    const isShiftIns = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Insert';
-    if (isModV || isShiftIns) {
-      const seqSnap = lastShadowPasteSeq;
-      const plainOnly = !!(isModV && e.shiftKey);
-      const targetEl = shActive;
-      const noteEl = targetEl.closest ? targetEl.closest('.webnote-sticky') : null;
-      const cellSnap = targetEl.closest ? targetEl.closest('.wn-tbl th, .wn-tbl td') : null;
-      const sel = getShadowSelection();
-      const rangeSnap = (sel && sel.rangeCount > 0) ? sel.getRangeAt(0).cloneRange() : null;
-      setTimeout(async () => {
-        if (lastShadowPasteSeq !== seqSnap) return;
-        if (!targetEl.isConnected) return;
-        if (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA') {
-          const payload = await readRawClipboardPayload();
-          if (payload.plain) insertPlainTextIntoControl(targetEl, payload.plain);
-        } else if (noteEl && typeof noteEl._wnPasteFromClipboard === 'function') {
-          await noteEl._wnPasteFromClipboard({ plainOnly, targetRange: rangeSnap, targetCell: cellSnap });
-        }
-      }, 25);
-    }
-  }
+  // Fallback when host page intercepts Ctrl+V/C/X or Shift+Insert
+  scheduleShadowClipboardKeydownFallback(e, {
+    st: state,
+    shActive: inShadowHost ? shadow?.activeElement : null,
+    inShadowHost,
+    getShadowSelection,
+    readRawClipboardPayload,
+    insertPlainTextIntoControl,
+  });
 }, { capture: true, signal: lifecycleSignal });
 
 document.addEventListener('contextmenu', e => {
@@ -2673,223 +2648,55 @@ function renderPageNotes() {
   globalNotes.forEach(renderNote);
 }
 
-function syncGlobalNotesFromStorage(newGlobals) {
-  const prevById = new Map(globalNotes.map(n => [n.id, n]));
-  const pendingUpdates = [];
-  const nextGlobals = [];
-  (newGlobals || []).forEach(raw => {
-    const migrated = migrateNote({ ...raw, scope: 'global' });
-    const existing = prevById.get(migrated.id);
-    if (existing) {
-      nextGlobals.push(existing);
-      pendingUpdates.push({ existing, migrated });
-    } else {
-      nextGlobals.push(migrated);
-      pendingUpdates.push({ existing: migrated, migrated, isNew: true });
-    }
-  });
-  globalNotes = nextGlobals;
-  if (!shadow) {
-    pendingUpdates.forEach(({ existing, migrated, isNew }) => {
-      if (!isNew) Object.assign(existing, migrated);
-    });
-    return;
-  }
-  const activeIds = new Set(globalNotes.map(n => n.id));
-  shadow.querySelectorAll('.webnote-sticky[data-scope="global"]').forEach(el => {
-    const id = el.id.replace('note-', '');
-    if (!activeIds.has(id)) destroyNoteElement(el);
-  });
-  pendingUpdates.forEach(({ existing, migrated, isNew }) => {
-    const el = shadow.querySelector(`#note-${existing.id}`);
-    if (!el) {
-      if (!isNew) Object.assign(existing, migrated);
-      renderNote(existing);
-      applyPageNotesVisibility();
-    } else {
-      if (!el.contains(shadow.activeElement)) {
-        if (el._wnSyncExternal) el._wnSyncExternal(migrated);
-        else if (!isNew) Object.assign(existing, migrated);
-      }
-    }
-  });
-  updateSidebarList();
-  updateBadge();
-}
-
-function syncPageNotesFromStorage(newNotes) {
-  const prevById = new Map(notes.map(n => [n.id, n]));
-  const pendingUpdates = [];
-  const nextNotes = [];
-  (newNotes || []).forEach(raw => {
-    const migrated = migrateNote({ ...raw, scope: raw.scope || 'page' });
-    const existing = prevById.get(migrated.id);
-    if (existing) {
-      nextNotes.push(existing);
-      pendingUpdates.push({ existing, migrated });
-    } else {
-      nextNotes.push(migrated);
-      pendingUpdates.push({ existing: migrated, migrated, isNew: true });
-    }
-  });
-  notes = nextNotes;
-  if (!shadow) {
-    pendingUpdates.forEach(({ existing, migrated, isNew }) => {
-      if (!isNew) Object.assign(existing, migrated);
-    });
-    return;
-  }
-  const cur = normUrl(location.href);
-  const curIdSet = new Set();
-  pendingUpdates.forEach(({ existing, migrated, isNew }) => {
-    if (normUrl(existing.url) !== cur) {
-      if (!isNew) Object.assign(existing, migrated);
-      return;
-    }
-    curIdSet.add(existing.id);
-    const el = shadow.querySelector(`#note-${existing.id}`);
-    if (!el) {
-      if (!isNew) Object.assign(existing, migrated);
-      renderNote(existing);
-      applyPageNotesVisibility();
-    } else {
-      if (!el.contains(shadow.activeElement)) {
-        if (el._wnSyncExternal) el._wnSyncExternal(migrated);
-        else if (!isNew) Object.assign(existing, migrated);
-      }
-    }
-  });
-  shadow.querySelectorAll('.webnote-sticky[data-scope="page"]').forEach(el => {
-    const id = el.id.replace('note-', '');
-    if (!curIdSet.has(id)) destroyNoteElement(el);
-  });
-  updateSidebarList();
-  updateBadge();
-}
-
-if (chrome?.storage?.onChanged) {
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (!isExtensionContextValid()) {
-      cleanupOnContextInvalidated();
-      return;
-    }
-    if (area !== 'local') return;
-    if (changes.global_notes) {
-      syncGlobalNotesFromStorage(changes.global_notes.newValue || []);
-    }
-    if (changes.notes) {
-      syncPageNotesFromStorage(changes.notes.newValue || []);
-    }
-    if (changes.toolbarState && !isToolbarDragging) {
-      const next = changes.toolbarState.newValue;
-      if (next && typeof next === 'object') {
-        toolbarState = { x: null, y: 20, min: true, vert: false, hidden: false, ...next };
-        applyToolbarStateToDOM(shadow?.querySelector('#webnote-drawbar'), { instant: true });
-      }
-    }
-    if (changes.rules) {
-      rules = changes.rules.newValue || { hiddenUrls: [] };
-      applyPageNotesVisibility();
-      applyToolbarStateToDOM(shadow?.querySelector('#webnote-drawbar'), { instant: true });
-    }
-    if (changes.highlights) {
-      const cur = normUrl(location.href);
-      const prevJson = canonicalJson(highlights.filter(h => normUrl(h.url) === cur));
-      highlights = changes.highlights.newValue || [];
-      const nextJson = canonicalJson(highlights.filter(h => normUrl(h.url) === cur));
-      if (nextJson !== prevJson) {
-        unwrapHighlights();
-        restoreHighlights();
-      }
-    }
-    if (changes.drawings) {
-      drawings = changes.drawings.newValue || [];
-      renderDrawings();
-    }
-    if (changes.videoSourcePrefs) {
-      videoSourcePrefs = (changes.videoSourcePrefs.newValue && typeof changes.videoSourcePrefs.newValue === 'object')
-        ? changes.videoSourcePrefs.newValue
-        : {};
-    }
-    if (changes.onboardingPending) {
-      onboardingPending = !!changes.onboardingPending.newValue;
-    }
-    if (changes.onboardingDone) {
-      onboardingDone = !!changes.onboardingDone.newValue;
-    }
-    if (changes.uiLanguage) {
-      const prevTitle = getTourDemoTitle(t);
-      const prevContent = getTourDemoContent(t);
-      setLocaleFromPref(changes.uiLanguage.newValue, chrome.i18n?.getUILanguage?.() || navigator?.language || '');
-      if (onboardingTourActive) syncDemoNoteLocale(prevTitle, prevContent);
-      applyContentI18n();
-    }
-  });
-}
-
-function deleteNoteInstance(note) {
-  if (!note) return;
-  const wasGlobal = note.scope === 'global';
-  notes = notes.filter(n => n.id !== note.id);
-  globalNotes = globalNotes.filter(n => n.id !== note.id);
-  destroyNoteElement(shadow?.querySelector(`#note-${note.id}`));
-  if (wasGlobal) saveGlobalNotes(); else savePageNotes();
-  updateSidebarList();
-  updateBadge();
-}
-
-let storageQueue = Promise.resolve();
-function enqueueStorageWrite(task) {
-  storageQueue = storageQueue.then(() => {
-    if (!isExtensionContextValid()) {
-      cleanupOnContextInvalidated();
-      return;
-    }
-    return task();
-  }).catch((err) => {
-    if (/Extension context invalidated/i.test(String(err?.message || err || ''))) {
-      cleanupOnContextInvalidated();
-      return;
-    }
-    console.warn('[WebNote] Storage write error:', err);
-  });
-  return storageQueue;
-}
-
-function saveGlobalNotes() {
-  return enqueueStorageWrite(() => {
-    const snapshot = globalNotes.map(n => ({ ...n, scope: 'global', pinned: false }));
-    return chrome.storage.local.set({ global_notes: snapshot });
-  });
-}
-
-function savePageNotes() {
-  const cur = normUrl(location.href);
-  return enqueueStorageWrite(async () => {
-    const localPageNotes = notes.filter(n => normUrl(n.url) === cur).map(n => ({ ...n, scope: 'page' }));
-    const data = await chrome.storage.local.get('notes');
-    const otherNotes = (data.notes || []).filter(n => normUrl(n.url) !== cur);
-    const merged = [...otherNotes, ...localPageNotes];
-    await chrome.storage.local.set({ notes: merged });
-  });
-}
-
-function saveNote(note) {
-  return (note && note.scope === 'global') ? saveGlobalNotes() : savePageNotes();
-}
-
-function saveNotes() {
-  return Promise.all([saveGlobalNotes(), savePageNotes()]);
-}
-
-function saveSidebarPrefs() {
-  return enqueueStorageWrite(() => chrome.storage.local.set({ sidebarSort, sidebarGroup }));
-}
-
-function saveToolbarState() {
-  const snapshot = { ...toolbarState };
-  return enqueueStorageWrite(() => chrome.storage.local.set({ toolbarState: snapshot }));
-}
+const {
+  enqueueStorageWrite,
+  syncGlobalNotesFromStorage,
+  syncPageNotesFromStorage,
+  deleteNoteInstance,
+  saveGlobalNotes,
+  savePageNotes,
+  saveNote,
+  saveNotes,
+  saveSidebarPrefs,
+  saveToolbarState,
+  saveDrawings,
+  bindStorageChangeListener,
+} = createStorageSyncController({
+  getShadow: () => shadow,
+  getNotes: () => notes,
+  setNotes: (v) => { notes = v; },
+  getGlobalNotes: () => globalNotes,
+  setGlobalNotes: (v) => { globalNotes = v; },
+  getHighlights: () => highlights,
+  setHighlights: (v) => { highlights = v; },
+  getDrawings: () => drawings,
+  setDrawings: (v) => { drawings = v; },
+  getRules: () => rules,
+  setRules: (v) => { rules = v; },
+  getToolbarState: () => toolbarState,
+  setToolbarState: (v) => { toolbarState = v; },
+  getSidebarPrefs: () => ({ sidebarSort, sidebarGroup }),
+  getVideoSourcePrefs: () => videoSourcePrefs,
+  setVideoSourcePrefs: (v) => { videoSourcePrefs = v; },
+  getOnboardingTourActive: () => onboardingTourActive,
+  setOnboardingPending: (v) => { onboardingPending = v; },
+  setOnboardingDone: (v) => { onboardingDone = v; },
+  isToolbarDragging: () => isToolbarDragging,
+  isExtensionContextValid,
+  cleanupOnContextInvalidated,
+  destroyNoteElement,
+  renderNote,
+  applyPageNotesVisibility,
+  applyToolbarStateToDOM,
+  updateSidebarList,
+  updateBadge,
+  unwrapHighlights,
+  restoreHighlights,
+  renderDrawings: (...a) => renderDrawings(...a),
+  syncDemoNoteLocale: (...a) => syncDemoNoteLocale(...a),
+  applyContentI18n,
+});
+bindStorageChangeListener();
 
 function updateBadge() {
   // Numeric badge on extension icon intentionally disabled.
@@ -2907,375 +2714,21 @@ function selector(el) {
   return path.join(' > ');
 }
 
-// ── Drawing Board ─────────────────────────────────────────────────────────────
-function saveDrawings() {
-  const cur = normUrl(location.href);
-  const localDr = drawings.filter(d => normUrl(d.url) === cur);
-  return enqueueStorageWrite(async () => {
-    const data = await chrome.storage.local.get('drawings');
-    const others = (data.drawings || []).filter(d => normUrl(d.url) !== cur);
-    const merged = [...others, ...localDr];
-    drawings = merged;
-    await chrome.storage.local.set({ drawings: merged });
-  });
-}
-
-function renderDrawings(force = false) {
-  const svg = shadow?.querySelector('#webnote-drawing-board');
-  if (!svg) return;
-  const cur = normUrl(location.href);
-  const curDrawings = drawings.filter(d => normUrl(d.url) === cur);
-  const nextKey = JSON.stringify({ cur, selectedDrawingId, curDrawings });
-  if (!force && nextKey === lastRenderedDrawingsKey && (svg.childNodes.length > 0 || curDrawings.length === 0)) {
-    return;
-  }
-  lastRenderedDrawingsKey = nextKey;
-  svg.innerHTML = '';
-
-  const svgNS = "http://www.w3.org/2000/svg";
-  const defs = document.createElementNS(svgNS, 'defs');
-  svg.appendChild(defs);
-  const groupMap = new Map();
-
-  const getGroupForDrawing = (d) => {
-    const key = d.scrollSelector || '__window__';
-    if (groupMap.has(key)) return groupMap.get(key);
-    const g = document.createElementNS(svgNS, 'g');
-    g.setAttribute('class', 'wn-draw-group');
-    g.setAttribute('data-scroll-key', key);
-    if (key !== '__window__') {
-      const clipId = makeClipId(key);
-      const cp = document.createElementNS(svgNS, 'clipPath');
-      cp.setAttribute('id', clipId);
-      const cr = document.createElementNS(svgNS, 'rect');
-      cr.setAttribute('x', '0');
-      cr.setAttribute('y', '0');
-      cr.setAttribute('width', '0');
-      cr.setAttribute('height', '0');
-      cp.appendChild(cr);
-      defs.appendChild(cp);
-      const outer = document.createElementNS(svgNS, 'g');
-      outer.setAttribute('clip-path', `url(#${clipId})`);
-      outer.appendChild(g);
-      svg.appendChild(outer);
-    } else {
-      svg.appendChild(g);
-    }
-    groupMap.set(key, g);
-    return g;
-  };
-
-  curDrawings.forEach(d => {
-    const targetGroup = getGroupForDrawing(d);
-    const tag = d.type === 'arrow' ? 'g' : (d.type === 'sticker' ? 'text' : (d.type === 'blur' || d.type.startsWith('censor-') ? 'foreignObject' : d.type));
-    const el = document.createElementNS(svgNS, tag);
-    
-    if (d.type !== 'sticker' && d.type !== 'blur' && !d.type.startsWith('censor-')) {
-      el.setAttribute('stroke', d.color);
-      el.setAttribute('stroke-width', '4');
-      el.setAttribute('fill', d.type === 'path' ? 'none' : 'transparent');
-    }
-    el.style.pointerEvents = (d.type === 'rect' || d.type === 'ellipse' || d.type === 'path' || d.type === 'line' || d.type === 'arrow') ? 'stroke' : 'all';
-    el.dataset.id = d.id;
-
-    if (d.type === 'path') {
-      el.setAttribute('stroke-linecap', 'round');
-      el.setAttribute('stroke-linejoin', 'round');
-      el.setAttribute('d', d.data);
-    } else if (d.type === 'rect') {
-      el.setAttribute('x', d.x); el.setAttribute('y', d.y);
-      el.setAttribute('width', d.w); el.setAttribute('height', d.h);
-    } else if (d.type === 'blur' || d.type.startsWith('censor-')) {
-      el.setAttribute('x', d.x); el.setAttribute('y', d.y);
-      el.setAttribute('width', d.w); el.setAttribute('height', d.h);
-      
-      let html = '';
-      if (d.type === 'censor-glass' || d.type === 'blur') {
-        html = `<div style="width:100%; height:100%; backdrop-filter: blur(20px) saturate(160%); -webkit-backdrop-filter: blur(20px) saturate(160%); background-color: rgba(255, 255, 255, 0.15); border: 1.5px dashed rgba(99, 102, 241, 0.45); border-radius: 4px; pointer-events: none; box-shadow: 0 4px 30px rgba(0, 0, 0, 0.03);"></div>`;
-      } else if (d.type === 'censor-solid') {
-        html = `<div style="width:100%; height:100%; background: #0f172a; border: 1.5px dashed rgba(255, 255, 255, 0.3); border-radius: 4px; pointer-events: none;"></div>`;
-      }
-      el.innerHTML = html;
-    } else if (d.type === 'ellipse') {
-      el.setAttribute('cx', d.cx); el.setAttribute('cy', d.cy);
-      el.setAttribute('rx', d.rx); el.setAttribute('ry', d.ry);
-    } else if (d.type === 'line') {
-      el.setAttribute('stroke-linecap', 'round');
-      el.setAttribute('x1', d.x1); el.setAttribute('y1', d.y1);
-      el.setAttribute('x2', d.x2); el.setAttribute('y2', d.y2);
-    } else if (d.type === 'sticker') {
-      el.textContent = d.text;
-      el.setAttribute('x', d.x); el.setAttribute('y', d.y);
-      el.setAttribute('font-size', d.size || '36');
-      el.setAttribute('text-anchor', 'middle');
-      el.setAttribute('dominant-baseline', 'middle');
-      el.style.userSelect = 'none';
-    } else if (d.type === 'arrow') {
-      const line = document.createElementNS("http://www.w3.org/2000/svg", 'line');
-      line.setAttribute('x1', d.x1); line.setAttribute('y1', d.y1);
-      line.setAttribute('x2', d.x2); line.setAttribute('y2', d.y2);
-      line.setAttribute('stroke-linecap', 'round');
-      
-      const head = document.createElementNS("http://www.w3.org/2000/svg", 'path');
-      head.setAttribute('stroke-linecap', 'round');
-      head.setAttribute('stroke-linejoin', 'round');
-      head.setAttribute('fill', 'none');
-      
-      const updateArrowPath = () => {
-        const x1 = parseFloat(d.x1), y1 = parseFloat(d.y1);
-        const x2 = parseFloat(d.x2), y2 = parseFloat(d.y2);
-        const angle = Math.atan2(y2 - y1, x2 - x1);
-        const L = 15;
-        const alpha = 0.5;
-        const h1x = x2 + L * Math.cos(angle + Math.PI - alpha);
-        const h1y = y2 + L * Math.sin(angle + Math.PI - alpha);
-        const h2x = x2 + L * Math.cos(angle + Math.PI + alpha);
-        const h2y = y2 + L * Math.sin(angle + Math.PI + alpha);
-        head.setAttribute('d', `M ${h1x} ${h1y} L ${x2} ${y2} L ${h2x} ${h2y}`);
-      };
-      updateArrowPath();
-      el.appendChild(line);
-      el.appendChild(head);
-    }
-
-    const eraseSelf = () => {
-      saveDrawingSnapshot();
-      drawings = drawings.filter(x => x.id !== d.id);
-      saveDrawings();
-      el.remove();
-    };
-
-    el.addEventListener('mouseenter', () => {
-      if (activeTool === 'eraser' && isEraserDragging) {
-        eraseSelf();
-      }
-    });
-
-    // Eraser interaction
-    el.addEventListener('mousedown', (e) => {
-      if (activeTool === 'eraser') {
-        e.stopPropagation();
-        eraseSelf();
-      } else if (activeTool === 'cursor') {
-        // Drag logic using clientX/clientY so inner scroll containers never jump
-        e.stopPropagation();
-        let sX = e.clientX, sY = e.clientY;
-        const initialD = JSON.parse(JSON.stringify(d)); // Deep copy
-        const preDragSnap = getPageAnnotations();
-        let dragRecorded = false;
-
-        const mv = (me) => {
-          const dx = me.clientX - sX, dy = me.clientY - sY;
-          if (!dragRecorded && (dx !== 0 || dy !== 0)) { dragRecorded = true; saveDrawingSnapshot(preDragSnap); }
-          if (d.type === 'path') {
-            const parts = initialD.data.split(' ');
-            for (let i = 1; i < parts.length; i += 3) {
-              if (!isNaN(parts[i])) parts[i] = (parseFloat(initialD.data.split(' ')[i]) + dx).toFixed(1);
-              if (!isNaN(parts[i + 1])) parts[i + 1] = (parseFloat(initialD.data.split(' ')[i + 1]) + dy).toFixed(1);
-            }
-            d.data = parts.join(' ');
-            el.setAttribute('d', d.data);
-          } else if (d.type === 'rect' || d.type === 'blur' || d.type.startsWith('censor-')) {
-            d.x = (parseFloat(initialD.x) + dx).toFixed(1);
-            d.y = (parseFloat(initialD.y) + dy).toFixed(1);
-            el.setAttribute('x', d.x); el.setAttribute('y', d.y);
-          } else if (d.type === 'ellipse') {
-            d.cx = (parseFloat(initialD.cx) + dx).toFixed(1);
-            d.cy = (parseFloat(initialD.cy) + dy).toFixed(1);
-            el.setAttribute('cx', d.cx); el.setAttribute('cy', d.cy);
-          } else if (d.type === 'sticker') {
-            d.x = (parseFloat(initialD.x) + dx).toFixed(1);
-            d.y = (parseFloat(initialD.y) + dy).toFixed(1);
-            el.setAttribute('x', d.x); el.setAttribute('y', d.y);
-          } else if (d.type === 'line' || d.type === 'arrow') {
-            d.x1 = (parseFloat(initialD.x1) + dx).toFixed(1);
-            d.y1 = (parseFloat(initialD.y1) + dy).toFixed(1);
-            d.x2 = (parseFloat(initialD.x2) + dx).toFixed(1);
-            d.y2 = (parseFloat(initialD.y2) + dy).toFixed(1);
-            if (d.type === 'line') {
-              el.setAttribute('x1', d.x1); el.setAttribute('y1', d.y1);
-              el.setAttribute('x2', d.x2); el.setAttribute('y2', d.y2);
-            } else {
-              el.childNodes[0].setAttribute('x1', d.x1);
-              el.childNodes[0].setAttribute('y1', d.y1);
-              el.childNodes[0].setAttribute('x2', d.x2);
-              el.childNodes[0].setAttribute('y2', d.y2);
-              
-              // Recalculate arrowhead path
-              const x1 = parseFloat(d.x1), y1 = parseFloat(d.y1);
-              const x2 = parseFloat(d.x2), y2 = parseFloat(d.y2);
-              const angle = Math.atan2(y2 - y1, x2 - x1);
-              const L = 15;
-              const alpha = 0.5;
-              const h1x = x2 + L * Math.cos(angle + Math.PI - alpha);
-              const h1y = y2 + L * Math.sin(angle + Math.PI - alpha);
-              const h2x = x2 + L * Math.cos(angle + Math.PI + alpha);
-              const h2y = y2 + L * Math.sin(angle + Math.PI + alpha);
-              el.childNodes[1].setAttribute('d', `M ${h1x} ${h1y} L ${x2} ${y2} L ${h2x} ${h2y}`);
-            }
-          }
-        };
-
-        const up = () => {
-          saveDrawings();
-          window.removeEventListener('mousemove', mv);
-          window.removeEventListener('mouseup', up);
-        };
-
-        if (selectedDrawingId !== d.id) {
-          selectedDrawingId = d.id;
-          renderDrawings();
-        }
-
-        window.addEventListener('mousemove', mv);
-        window.addEventListener('mouseup', up);
-      }
-    });
-
-    targetGroup.appendChild(el);
-
-    // Render Selection & Resize Handles
-    if (activeTool === 'cursor' && d.id === selectedDrawingId && (d.type === 'rect' || d.type === 'ellipse' || d.type === 'blur' || d.type.startsWith('censor-'))) {
-      const handle = document.createElementNS(svgNS, 'circle');
-      handle.setAttribute('fill', '#fff');
-      handle.setAttribute('stroke', '#6366f1');
-      handle.setAttribute('stroke-width', '2');
-      handle.setAttribute('r', '6');
-      handle.style.cursor = 'nwse-resize';
-      handle.style.pointerEvents = 'all';
-
-      const updateHandlePos = () => {
-        if (d.type === 'rect' || d.type === 'blur' || d.type.startsWith('censor-')) {
-          handle.setAttribute('cx', parseFloat(d.x) + parseFloat(d.w));
-          handle.setAttribute('cy', parseFloat(d.y) + parseFloat(d.h));
-        } else if (d.type === 'ellipse') {
-          handle.setAttribute('cx', parseFloat(d.cx) + parseFloat(d.rx));
-          handle.setAttribute('cy', parseFloat(d.cy) + parseFloat(d.ry));
-        }
-      };
-      updateHandlePos();
-
-      handle.addEventListener('mousedown', (e) => {
-        e.stopPropagation();
-        let sX = e.clientX, sY = e.clientY;
-        const initialD = JSON.parse(JSON.stringify(d));
-        const preResizeSnap = getPageAnnotations();
-        let resizeRecorded = false;
-
-        const mv = (me) => {
-          const dx = me.clientX - sX, dy = me.clientY - sY;
-          if (!resizeRecorded && (dx !== 0 || dy !== 0)) { resizeRecorded = true; saveDrawingSnapshot(preResizeSnap); }
-          if (d.type === 'rect' || d.type === 'blur' || d.type.startsWith('censor-')) {
-            d.w = Math.max(10, parseFloat(initialD.w) + dx).toFixed(1);
-            d.h = Math.max(10, parseFloat(initialD.h) + dy).toFixed(1);
-            el.setAttribute('width', d.w); el.setAttribute('height', d.h);
-          } else {
-            d.rx = Math.max(5, parseFloat(initialD.rx) + dx).toFixed(1);
-            d.ry = Math.max(5, parseFloat(initialD.ry) + dy).toFixed(1);
-            el.setAttribute('rx', d.rx); el.setAttribute('ry', d.ry);
-          }
-          updateHandlePos();
-        };
-
-        const up = () => {
-          saveDrawings();
-          window.removeEventListener('mousemove', mv);
-          window.removeEventListener('mouseup', up);
-        };
-        window.addEventListener('mousemove', mv);
-        window.addEventListener('mouseup', up);
-      });
-      targetGroup.appendChild(handle);
-    }
-
-    // Sticker Font-Size Resize Handle
-    if (activeTool === 'cursor' && d.id === selectedDrawingId && d.type === 'sticker') {
-      const handle = document.createElementNS(svgNS, 'circle');
-      handle.setAttribute('fill', '#fff');
-      handle.setAttribute('stroke', '#6366f1');
-      handle.setAttribute('stroke-width', '2');
-      handle.setAttribute('r', '6');
-      handle.style.cursor = 'nwse-resize';
-      handle.style.pointerEvents = 'all';
-
-      const updateHandlePos = () => {
-        handle.setAttribute('cx', parseFloat(d.x) + parseFloat(d.size || 36) / 2);
-        handle.setAttribute('cy', parseFloat(d.y) + parseFloat(d.size || 36) / 2);
-      };
-      updateHandlePos();
-
-      handle.addEventListener('mousedown', (e) => {
-        e.stopPropagation();
-        let sX = e.clientX;
-        const initialSize = parseFloat(d.size || 36);
-        const preStickerSnap = getPageAnnotations();
-        let stickerRecorded = false;
-
-        const mv = (me) => {
-          const dx = me.clientX - sX;
-          if (!stickerRecorded && dx !== 0) { stickerRecorded = true; saveDrawingSnapshot(preStickerSnap); }
-          d.size = Math.max(16, Math.min(120, initialSize + dx * 2)).toFixed(1);
-          el.setAttribute('font-size', d.size);
-          updateHandlePos();
-        };
-
-        const up = () => {
-          saveDrawings();
-          window.removeEventListener('mousemove', mv);
-          window.removeEventListener('mouseup', up);
-        };
-        window.addEventListener('mousemove', mv);
-        window.addEventListener('mouseup', up);
-      });
-      targetGroup.appendChild(handle);
-    }
-
-    // Line & Arrow Endpoint Handles
-    if (activeTool === 'cursor' && d.id === selectedDrawingId && (d.type === 'line' || d.type === 'arrow')) {
-      [1, 2].forEach(i => {
-        const h = document.createElementNS(svgNS, 'circle');
-        h.setAttribute('fill', '#fff'); h.setAttribute('stroke', '#6366f1'); h.setAttribute('stroke-width', '2'); h.setAttribute('r', '6');
-        h.style.cursor = 'move'; h.style.pointerEvents = 'all';
-        h.setAttribute('cx', d[`x${i}`]); h.setAttribute('cy', d[`y${i}`]);
-
-        h.addEventListener('mousedown', (e) => {
-          e.stopPropagation();
-          let sX = e.clientX, sY = e.clientY;
-          const initValX = parseFloat(d[`x${i}`]), initValY = parseFloat(d[`y${i}`]);
-          const preEndSnap = getPageAnnotations();
-          let endRecorded = false;
-          const mv = (me) => {
-            if (!endRecorded && (me.clientX !== sX || me.clientY !== sY)) { endRecorded = true; saveDrawingSnapshot(preEndSnap); }
-            d[`x${i}`] = (initValX + (me.clientX - sX)).toFixed(1);
-            d[`y${i}`] = (initValY + (me.clientY - sY)).toFixed(1);
-            h.setAttribute('cx', d[`x${i}`]); h.setAttribute('cy', d[`y${i}`]);
-            if (d.type === 'line') {
-              el.setAttribute(`x${i}`, d[`x${i}`]); el.setAttribute(`y${i}`, d[`y${i}`]);
-            } else {
-              el.childNodes[0].setAttribute(`x${i}`, d[`x${i}`]); el.childNodes[0].setAttribute(`y${i}`, d[`y${i}`]);
-              
-              // Recalculate arrowhead path
-              const x1 = parseFloat(d.x1), y1 = parseFloat(d.y1);
-              const x2 = parseFloat(d.x2), y2 = parseFloat(d.y2);
-              const angle = Math.atan2(y2 - y1, x2 - x1);
-              const L = 15;
-              const alpha = 0.5;
-              const h1x = x2 + L * Math.cos(angle + Math.PI - alpha);
-              const h1y = y2 + L * Math.sin(angle + Math.PI - alpha);
-              const h2x = x2 + L * Math.cos(angle + Math.PI + alpha);
-              const h2y = y2 + L * Math.sin(angle + Math.PI + alpha);
-              el.childNodes[1].setAttribute('d', `M ${h1x} ${h1y} L ${x2} ${y2} L ${h2x} ${h2y}`);
-            }
-          };
-          const up = () => { saveDrawings(); window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); };
-          window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
-        });
-        targetGroup.appendChild(h);
-      });
-    }
-  });
-  syncDrawingScrollTransforms();
-}
+// ── Drawing Board (delegated to ./drawing-renderer.js, ./drawing-toolbar.js, ./drawing-surface.js) ──
+const { renderDrawings } = createDrawingRenderer({
+  getShadow: () => shadow,
+  getDrawings: () => drawings,
+  setDrawings: (v) => { drawings = v; },
+  getActiveTool: () => activeTool,
+  getSelectedDrawingId: () => selectedDrawingId,
+  setSelectedDrawingId: (v) => { selectedDrawingId = v; },
+  isEraserDragging: () => isEraserDragging,
+  makeClipId,
+  saveDrawingSnapshot,
+  getPageAnnotations,
+  saveDrawings,
+  syncDrawingScrollTransforms,
+});
 
 function setupDrawingBoard(svg, bar) {
   svg.style.width = '100vw';
@@ -3284,600 +2737,65 @@ function setupDrawingBoard(svg, bar) {
   svg.style.pointerEvents = 'none';
   svg.classList.add('wn-passthrough');
 
-  // Toolbar events
-  const tools = bar.querySelectorAll('.db-tool[data-tool]');
-  const moreMenuBtn = bar.querySelector('#db-more-menu');
-  const setTool = (toolName) => {
-    activeTool = toolName;
-    tools.forEach(b => {
-      if (b.dataset.tool === toolName) b.classList.add('active');
-      else b.classList.remove('active');
-    });
-    if (moreMenuBtn) {
-      moreMenuBtn.classList.toggle('active', toolName === 'eraser' || toolName.startsWith('sticker-'));
-    }
-    const needsSurface = ['draw', 'rect', 'ellipse', 'line', 'eraser', 'arrow', 'blur'].includes(activeTool) || activeTool.startsWith('sticker-') || activeTool.startsWith('censor-');
-    svg.style.pointerEvents = needsSurface ? 'all' : 'none';
-    svg.classList.toggle('wn-passthrough', !needsSurface);
-    svg.style.userSelect = needsSurface ? 'none' : 'auto';
-    svg.style.cursor = (activeTool === 'cursor') ? 'default' : (activeTool === 'highlight' ? 'text' : 'crosshair');
-  };
-
-  let pendingHighlightSel = null;
-  tools.forEach(btn => {
-    if (btn.dataset.tool === 'highlight') {
-      btn.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        const deep = getDeepWebpageSelection();
-        pendingHighlightSel = (deep && deep.text && deep.text.trim())
-          ? { range: deep.range ? deep.range.cloneRange() : null, text: deep.text, selection: deep.selection }
-          : null;
-      });
-    }
-    btn.onclick = () => {
-      const toolName = btn.dataset.tool;
-      setTool(toolName);
-      if (toolName === 'highlight' && pendingHighlightSel) {
-        const snap = pendingHighlightSel;
-        pendingHighlightSel = null;
-        lastPageRange = snap.range;
-        addHighlight(snap.text);
-        try { snap.selection?.removeAllRanges(); } catch (_) {}
-      }
-    };
+  setupDrawingToolbar({
+    svg,
+    bar,
+    shadow,
+    lifecycleSignal,
+    annotationHistory,
+    getActiveTool: () => activeTool,
+    setActiveTool: (v) => { activeTool = v; },
+    setActiveColor: (v) => { activeColor = v; },
+    getSelectedDrawingId: () => selectedDrawingId,
+    setSelectedDrawingId: (v) => { selectedDrawingId = v; },
+    getToolbarState: () => toolbarState,
+    setIsToolbarDragging: (v) => { isToolbarDragging = v; },
+    getDrawings: () => drawings,
+    setDrawings: (v) => { drawings = v; },
+    getHighlights: () => highlights,
+    setHighlights: (v) => { highlights = v; },
+    getOnboardingPending: () => onboardingPending,
+    getOnboardingDone: () => onboardingDone,
+    getOnboardingTourActive: () => onboardingTourActive,
+    startOnboardingTour: () => startOnboardingTour(),
+    getDeepWebpageSelection,
+    setLastPageRange: (v) => { lastPageRange = v; },
+    addHighlight,
+    unwrapHighlights,
+    saveHighlights,
+    syncHighlightKeepAliveObserver,
+    saveDrawingSnapshot,
+    saveDrawings,
+    renderDrawings: (...a) => renderDrawings(...a),
+    closeDropdowns,
+    measureToolbarExpandedSize,
+    getClampedToolbarCoords,
+    saveToolbarState,
+    toggleSidebar,
+    bindLongPressPlus,
+    createNote,
+    performUndo,
+    performRedo,
+    startScreenshotMode: () => startScreenshotMode(),
   });
 
-  // Capture-phase ESC, Delete, and focus-safe Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y for page annotations
-  window.addEventListener('keydown', (e) => {
-    if (annotationHistory.handleKeydown(e)) return;
-
-    const path = e.composedPath ? e.composedPath() : [e.target];
-    if (path.some(n => n && (n.tagName === 'INPUT' || n.tagName === 'TEXTAREA' || n.isContentEditable))) return;
-
-    if (e.key === 'Escape') {
-      shadow?.querySelectorAll('.db-sub-menu').forEach(m => m.classList.add('hidden'));
-      closeDropdowns();
-      if (activeTool !== 'cursor') {
-        setTool('cursor');
-      }
-    }
-    if ((e.key === 'Delete' || e.key === 'Backspace') && selectedDrawingId) {
-      e.preventDefault();
-      saveDrawingSnapshot();
-      drawings = drawings.filter(d => d.id !== selectedDrawingId);
-      selectedDrawingId = null;
-      saveDrawings();
-      renderDrawings();
-    }
-  }, { capture: true, signal: lifecycleSignal });
-
-  // Action Buttons
-  bar.querySelector('.db-min-icon').onclick = () => {
-    if (minIcon.dataset.dragged === 'true') {
-      minIcon.dataset.dragged = 'false';
-      return;
-    }
-    const { w, h } = measureToolbarExpandedSize(bar, toolbarState.vert);
-
-    bar.style.width = '40px';
-    bar.style.height = '40px';
-    bar.classList.remove('minimized');
-    void bar.offsetWidth;
-
-    const vis = getClampedToolbarCoords(w, h);
-    if (vis) {
-      bar.style.left = `${vis.x}px`;
-      bar.style.top = `${vis.y}px`;
-      bar.style.right = 'auto';
-      bar.style.bottom = 'auto';
-      bar.style.transform = 'none';
-    }
-
-    bar.style.width = `${w}px`;
-    bar.style.height = `${h}px`;
-
-    setTimeout(() => {
-      if (!bar.classList.contains('minimized')) {
-        bar.style.width = ''; bar.style.height = '';
-      }
-    }, 600);
-
-    toolbarState.min = false;
-    saveToolbarState();
-    if (onboardingPending && !onboardingDone && !onboardingTourActive) {
-      setTimeout(() => startOnboardingTour(), 360);
-    }
-  };
-
-  bar.querySelector('.db-btn-clear').onclick = () => {
-    if (confirm(t('common.confirmClearDrawings'))) {
-      const cur = normUrl(location.href);
-      saveDrawingSnapshot();
-      drawings = drawings.filter(d => normUrl(d.url) !== cur);
-      highlights = highlights.filter(h => normUrl(h.url) !== cur);
-      unwrapHighlights();
-      saveHighlights();
-      syncHighlightKeepAliveObserver();
-      saveDrawings();
-      renderDrawings(true);
-    }
-  };
-  bar.querySelector('.db-btn-min').onclick = () => {
-    if (activeTool !== 'cursor') setTool('cursor');
-    bar.style.width = bar.offsetWidth + 'px';
-    bar.style.height = bar.offsetHeight + 'px';
-    void bar.offsetWidth;
-
-    toolbarState.min = true;
-    bar.classList.add('minimized');
-    bar.style.width = '40px';
-    bar.style.height = '40px';
-
-    const vis = getClampedToolbarCoords(40, 40);
-    if (vis) {
-      bar.style.left = `${vis.x}px`;
-      bar.style.top = `${vis.y}px`;
-    }
-
-    saveToolbarState();
-  };
-  bar.querySelector('.db-toggle-dir').onclick = () => {
-    const targetVert = !toolbarState.vert;
-    const { w, h } = measureToolbarExpandedSize(bar, targetVert);
-
-    toolbarState.vert = targetVert;
-    bar.querySelector('.db-toggle-dir').innerHTML = toolbarState.vert ? ICONS.horiz : ICONS.vert;
-    bar.classList.toggle('vertical', toolbarState.vert);
-    bar.querySelector('.db-btn-min').innerHTML = toolbarState.vert ? ICONS.up : ICONS.left;
-
-    const vis = getClampedToolbarCoords(w, h);
-    if (vis) {
-      bar.style.left = `${vis.x}px`;
-      bar.style.top = `${vis.y}px`;
-      bar.style.right = 'auto';
-      bar.style.bottom = 'auto';
-      bar.style.transform = 'none';
-    }
-
-    saveToolbarState();
-  };
-  bar.querySelector('.db-btn-list').onclick = () => toggleSidebar();
-  bindLongPressPlus(
-    bar.querySelector('.db-btn-new'),
-    () => createNote({ x: 60, y: 120, scope: 'page' }),
-    () => createNote({ x: 60, y: 120, scope: 'global' })
-  );
-  bar.querySelector('.db-btn-undo').onclick = performUndo;
-  bar.querySelector('.db-btn-redo').onclick = performRedo;
-  bar.querySelector('.db-btn-screenshot').onclick = () => {
-    startScreenshotMode();
-  };
-  bar.querySelector('.db-btn-close').onclick = () => {
-    if (activeTool !== 'cursor') setTool('cursor');
-    toolbarState.hidden = true;
-    saveToolbarState();
-    bar.style.display = 'none';
-  };
-
-  // Submenu logic
-  const shapeMenuBtn = bar.querySelector('#db-shape-menu');
-  const shapePopup = bar.querySelector('#db-shape-popup');
-  const colorMenuBtn = bar.querySelector('#db-color-menu');
-  const colorPopup = bar.querySelector('#db-color-popup');
-  const morePopup = bar.querySelector('#db-more-popup');
-
-  const closeBarSubmenus = () => {
-    if (shapePopup) shapePopup.classList.add('hidden');
-    if (colorPopup) colorPopup.classList.add('hidden');
-    if (morePopup) morePopup.classList.add('hidden');
-  };
-
-  const positionSubmenu = (popup) => {
-    if (!popup) return;
-    popup.classList.remove('open-up', 'open-left', 'align-right');
-    const rect = bar.getBoundingClientRect();
-    if (toolbarState.vert) {
-      if (rect.right > (window.innerWidth || 900) - 220) popup.classList.add('open-left');
-    } else {
-      if (rect.bottom > (window.innerHeight || 600) - 180) popup.classList.add('open-up');
-      if (rect.right > (window.innerWidth || 900) - 200) popup.classList.add('align-right');
-    }
-  };
-
-  if (shapeMenuBtn) shapeMenuBtn.onclick = (e) => {
-    e.stopPropagation();
-    const wasHidden = shapePopup.classList.contains('hidden');
-    closeBarSubmenus();
-    if (wasHidden) {
-      positionSubmenu(shapePopup);
-      shapePopup.classList.remove('hidden');
-    }
-    setTool(shapeMenuBtn.dataset.tool);
-  };
-  if (colorMenuBtn) colorMenuBtn.onclick = (e) => {
-    e.stopPropagation();
-    const wasHidden = colorPopup.classList.contains('hidden');
-    closeBarSubmenus();
-    if (wasHidden) {
-      positionSubmenu(colorPopup);
-      colorPopup.classList.remove('hidden');
-    }
-  };
-  if (moreMenuBtn) moreMenuBtn.onclick = (e) => {
-    e.stopPropagation();
-    const wasHidden = morePopup.classList.contains('hidden');
-    closeBarSubmenus();
-    if (wasHidden) {
-      positionSubmenu(morePopup);
-      morePopup.classList.remove('hidden');
-    }
-  };
-
-  shadow.addEventListener('click', closeBarSubmenus);
-
-  bar.querySelectorAll('#db-shape-popup .db-tool').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      shapeMenuBtn.innerHTML = btn.innerHTML;
-      shapeMenuBtn.dataset.tool = btn.dataset.tool;
-      closeBarSubmenus();
-    });
+  setupDrawingSurface({
+    svg,
+    lifecycleSignal,
+    getActiveTool: () => activeTool,
+    getActiveColor: () => activeColor,
+    getSelectedDrawingId: () => selectedDrawingId,
+    setSelectedDrawingId: (v) => { selectedDrawingId = v; },
+    isEraserDragging: () => isEraserDragging,
+    setIsEraserDragging: (v) => { isEraserDragging = v; },
+    getDrawings: () => drawings,
+    scrollContainerCache,
+    collectElementsAtPointDeep,
+    removeHighlight,
+    saveDrawingSnapshot,
+    saveDrawings,
+    renderDrawings: (...a) => renderDrawings(...a),
   });
-
-  if (morePopup) {
-    morePopup.addEventListener('click', (e) => e.stopPropagation());
-    morePopup.querySelectorAll('[data-tool], .db-btn-clear, .db-toggle-dir, .db-btn-close').forEach(btn => {
-      btn.addEventListener('click', () => closeBarSubmenus());
-    });
-  }
-
-  // Toolbar Drag Logic (drag anywhere on collapsed ball or expanded pill)
-  const fullBar = bar.querySelector('.db-full');
-  const minIcon = bar.querySelector('.db-min-icon');
-
-  const setupDrag = (dragEl, isExpandedBar = false) => {
-    if (!dragEl) return;
-    let dragging = false;
-    let pointerId = null;
-    let sX = 0, sY = 0, oL = 0, oT = 0;
-
-    const finishDrag = () => {
-      if (!dragging) return;
-      const didDrag = dragEl.dataset.dragged === 'true';
-      dragging = false;
-      isToolbarDragging = false;
-      bar.classList.remove('db-dragging');
-      if (pointerId !== null) {
-        try { if (dragEl.hasPointerCapture?.(pointerId)) dragEl.releasePointerCapture(pointerId); } catch (_) {}
-      }
-      pointerId = null;
-      if (didDrag) {
-        bar.addEventListener('click', (ce) => ce.stopPropagation(), { once: true, capture: true });
-        saveToolbarState();
-      }
-    };
-
-    dragEl.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || !e.isPrimary) return;
-      if (isExpandedBar && e.target.closest('.db-sub-menu, .db-btn-new')) return;
-      const rect = bar.getBoundingClientRect();
-      dragging = true;
-      isToolbarDragging = true;
-      pointerId = e.pointerId;
-      sX = e.clientX;
-      sY = e.clientY;
-      oL = rect.left;
-      oT = rect.top;
-      dragEl.dataset.dragged = 'false';
-    });
-
-    dragEl.addEventListener('pointermove', (e) => {
-      if (!dragging || e.pointerId !== pointerId) return;
-      if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
-        finishDrag();
-        return;
-      }
-      const dx = e.clientX - sX;
-      const dy = e.clientY - sY;
-      if (dragEl.dataset.dragged !== 'true') {
-        if (Math.abs(dx) <= 5 && Math.abs(dy) <= 5) return;
-        dragEl.dataset.dragged = 'true';
-        bar.classList.add('db-dragging');
-        bar.style.transform = 'none';
-        bar.style.right = 'auto';
-        bar.style.bottom = 'auto';
-        bar.style.left = `${oL}px`;
-        bar.style.top = `${oT}px`;
-        try { dragEl.setPointerCapture(pointerId); } catch (_) {}
-      }
-      const maxW = Math.max(0, (window.innerWidth || 900) - (bar.offsetWidth || 40));
-      const maxH = Math.max(0, (window.innerHeight || 600) - (bar.offsetHeight || 40));
-      const nx = Math.max(0, Math.min(oL + dx, maxW));
-      const ny = Math.max(0, Math.min(oT + dy, maxH));
-      bar.style.left = `${nx}px`;
-      bar.style.top = `${ny}px`;
-      toolbarState.x = nx;
-      toolbarState.y = ny;
-    });
-
-    dragEl.addEventListener('pointerup', (e) => {
-      if (e.pointerId === pointerId) finishDrag();
-    });
-    dragEl.addEventListener('pointercancel', finishDrag);
-    dragEl.addEventListener('lostpointercapture', finishDrag);
-    window.addEventListener('blur', finishDrag, { signal: lifecycleSignal });
-  };
-  setupDrag(fullBar, true);
-  setupDrag(minIcon, false);
-
-  bar.querySelectorAll('.db-color').forEach(sw => {
-    sw.onclick = (e) => {
-      e.stopPropagation();
-      activeColor = sw.dataset.c;
-      bar.querySelectorAll('.db-color').forEach(s => {
-        s.classList.toggle('active', s === sw);
-      });
-      const dot = colorMenuBtn?.querySelector('.db-color-dot');
-      if (dot) dot.style.background = activeColor;
-      closeBarSubmenus();
-    };
-  });
-
-  // Highlighting Mode: capture-phase listeners on window so host stopPropagation() or Shadow DOM never drops highlights
-  let lastHlTriggerAt = 0;
-  const tryHighlightCurrentWebpageSelection = () => {
-    if (activeTool !== 'highlight') return false;
-    const deep = getDeepWebpageSelection();
-    if (!deep || !deep.range || !deep.text || !deep.text.trim()) return false;
-    lastHlTriggerAt = Date.now();
-    lastPageRange = deep.range.cloneRange();
-    addHighlight(deep.text);
-    try { deep.selection?.removeAllRanges(); } catch (_) {}
-    return true;
-  };
-  const onHighlightPointerEnd = (e) => {
-    if (activeTool !== 'highlight') return;
-    const hostEl = document.querySelector('#webnote-shadow-host');
-    if (hostEl && (e.target === hostEl || hostEl.contains(e.target) || e.composedPath?.().includes(hostEl))) return;
-    if (Date.now() - lastHlTriggerAt < 50) return;
-    if (!tryHighlightCurrentWebpageSelection()) {
-      setTimeout(() => {
-        if (!tryHighlightCurrentWebpageSelection()) {
-          setTimeout(() => { tryHighlightCurrentWebpageSelection(); }, 60);
-        }
-      }, 0);
-    }
-  };
-  window.addEventListener('mouseup', onHighlightPointerEnd, { capture: true, signal: lifecycleSignal });
-  window.addEventListener('pointerup', onHighlightPointerEnd, { capture: true, signal: lifecycleSignal });
-
-  const findHighlightAtPoint = (clientX, clientY) => {
-    const hits = collectElementsAtPointDeep(clientX, clientY);
-    for (const el of hits) {
-      const hlEl = el?.classList?.contains?.('webnote-hl') ? el : el?.closest?.('.webnote-hl');
-      if (hlEl && hlEl.dataset?.wn) return hlEl;
-    }
-    return null;
-  };
-
-  // Drawing logic (supports both window scrolling & SPA inner scroll containers)
-  let isDrawing = false;
-  let currentShape = null;
-  let activePreviewGroup = null;
-  let activeScrollContainer = null;
-  let activeScrollSelector = null;
-  let startX = 0, startY = 0;
-  let pathData = '';
-  const getPointInContainer = (ev, container) => {
-    if (container && container.isConnected) {
-      const r = container.getBoundingClientRect();
-      return { x: ev.clientX - r.left + container.scrollLeft, y: ev.clientY - r.top + container.scrollTop };
-    }
-    const { x: winX, y: winY } = getWindowScrollOffset();
-    return { x: ev.clientX + winX, y: ev.clientY + winY };
-  };
-
-  svg.addEventListener('mousedown', e => {
-    if (activeTool === 'eraser') {
-      isEraserDragging = true;
-      svg.style.pointerEvents = 'none';
-      const hlEl = findHighlightAtPoint(e.clientX, e.clientY);
-      svg.style.pointerEvents = 'all';
-      if (hlEl) {
-        removeHighlight(hlEl.dataset.wn);
-      }
-      return;
-    }
-
-    if (activeTool === 'cursor') {
-      if (selectedDrawingId) {
-        selectedDrawingId = null;
-        renderDrawings();
-      }
-      return;
-    }
-
-    // Temporarily pass through SVG so elementsFromPoint sees the real underlying scroll container
-    const prevPe = svg.style.pointerEvents;
-    svg.style.pointerEvents = 'none';
-    const hitContainer = findScrollContainerAtPoint(e.clientX, e.clientY);
-    svg.style.pointerEvents = prevPe;
-    const hitSelector = hitContainer ? getScrollContainerSelector(hitContainer) : null;
-    if (hitContainer && hitSelector) {
-      scrollContainerCache.set(hitSelector, hitContainer);
-    }
-
-    if (activeTool.startsWith('sticker-')) {
-      const emojiMap = {
-        'sticker-star': '⭐',
-        'sticker-thumb': '👍',
-        'sticker-heart': '❤️',
-        'sticker-check': '✅',
-        'sticker-cross': '❌',
-        'sticker-warn': '⚠️',
-        'sticker-idea': '💡',
-        'sticker-rocket': '🚀'
-      };
-      const emoji = emojiMap[activeTool] || '⭐';
-      saveDrawingSnapshot();
-      const ptS = getPointInContainer(e, hitContainer);
-      const d = {
-        id: Date.now().toString(),
-        url: normUrl(location.href),
-        type: 'sticker',
-        text: emoji,
-        x: ptS.x.toFixed(1),
-        y: ptS.y.toFixed(1),
-        size: 36,
-        ...(hitSelector ? { scrollSelector: hitSelector } : {}),
-      };
-      drawings.push(d);
-      saveDrawings();
-      selectedDrawingId = d.id;
-      renderDrawings();
-      return;
-    }
-
-    if (!['draw', 'rect', 'ellipse', 'line', 'arrow', 'blur'].includes(activeTool) && !activeTool.startsWith('censor-')) return;
-    isDrawing = true;
-    activeScrollContainer = hitContainer;
-    activeScrollSelector = hitSelector;
-    const pt0 = getPointInContainer(e, activeScrollContainer);
-    startX = pt0.x;
-    startY = pt0.y;
-
-    const svgNS = "http://www.w3.org/2000/svg";
-    activePreviewGroup = document.createElementNS(svgNS, 'g');
-    if (activeScrollContainer && activeScrollContainer.isConnected) {
-      const r = activeScrollContainer.getBoundingClientRect();
-      activePreviewGroup.setAttribute('transform', `translate(${r.left - activeScrollContainer.scrollLeft}, ${r.top - activeScrollContainer.scrollTop})`);
-    } else {
-      const { x: winX, y: winY } = getWindowScrollOffset();
-      activePreviewGroup.setAttribute('transform', `translate(${-winX}, ${-winY})`);
-    }
-    svg.appendChild(activePreviewGroup);
-
-    if (activeTool === 'blur' || activeTool.startsWith('censor-')) {
-      currentShape = document.createElementNS(svgNS, 'rect');
-      currentShape.setAttribute('stroke', '#6366f1');
-      currentShape.setAttribute('stroke-width', '2');
-      currentShape.setAttribute('stroke-dasharray', '4 4');
-      currentShape.setAttribute('fill', 'rgba(99, 102, 241, 0.1)');
-    } else {
-      currentShape = document.createElementNS(svgNS, (activeTool === 'draw' || activeTool === 'line' || activeTool === 'arrow') ? 'path' : activeTool);
-      currentShape.setAttribute('stroke', activeColor);
-      currentShape.setAttribute('stroke-width', '4');
-      currentShape.setAttribute('fill', (activeTool === 'draw' || activeTool === 'line' || activeTool === 'arrow') ? 'none' : 'transparent');
-    }
-
-    if (activeTool === 'draw' || activeTool === 'line' || activeTool === 'arrow') {
-      currentShape.setAttribute('stroke-linecap', 'round');
-      currentShape.setAttribute('stroke-linejoin', 'round');
-      pathData = `M ${startX} ${startY}`;
-      if (activeTool === 'line' || activeTool === 'arrow') pathData += ` L ${startX} ${startY}`;
-      currentShape.setAttribute('d', pathData);
-    }
-    activePreviewGroup.appendChild(currentShape);
-  });
-
-  svg.addEventListener('mousemove', e => {
-    if (activeTool === 'eraser' && isEraserDragging) {
-      svg.style.pointerEvents = 'none';
-      const hlEl = findHighlightAtPoint(e.clientX, e.clientY);
-      svg.style.pointerEvents = 'all';
-      if (hlEl) {
-        removeHighlight(hlEl.dataset.wn);
-      }
-      return;
-    }
-
-    if (!isDrawing || !currentShape) return;
-    const pt = getPointInContainer(e, activeScrollContainer);
-    const cx = pt.x;
-    const cy = pt.y;
-
-    if (activeTool === 'draw') {
-      pathData += ` L ${cx} ${cy}`;
-      currentShape.setAttribute('d', pathData);
-    } else if (activeTool === 'line' || activeTool === 'arrow') {
-      pathData = `M ${startX} ${startY} L ${cx} ${cy}`;
-      if (activeTool === 'arrow') {
-        const angle = Math.atan2(cy - startY, cx - startX);
-        const L = 15;
-        const alpha = 0.5;
-        const h1x = cx + L * Math.cos(angle + Math.PI - alpha);
-        const h1y = cy + L * Math.sin(angle + Math.PI - alpha);
-        const h2x = cx + L * Math.cos(angle + Math.PI + alpha);
-        const h2y = cy + L * Math.sin(angle + Math.PI + alpha);
-        pathData += ` M ${h1x} ${h1y} L ${cx} ${cy} L ${h2x} ${h2y}`;
-      }
-      currentShape.setAttribute('d', pathData);
-    } else if (activeTool === 'rect' || activeTool === 'blur' || activeTool.startsWith('censor-')) {
-      const x = Math.min(startX, cx);
-      const y = Math.min(startY, cy);
-      const w = Math.abs(cx - startX);
-      const h = Math.abs(cy - startY);
-      currentShape.setAttribute('x', x); currentShape.setAttribute('y', y);
-      currentShape.setAttribute('width', w); currentShape.setAttribute('height', h);
-    } else if (activeTool === 'ellipse') {
-      const rx = Math.abs(cx - startX) / 2;
-      const ry = Math.abs(cy - startY) / 2;
-      const cx_center = Math.min(startX, cx) + rx;
-      const cy_center = Math.min(startY, cy) + ry;
-      currentShape.setAttribute('cx', cx_center); currentShape.setAttribute('cy', cy_center);
-      currentShape.setAttribute('rx', rx); currentShape.setAttribute('ry', ry);
-    }
-  });
-
-  window.addEventListener('mouseup', () => {
-    isEraserDragging = false;
-    if (!isDrawing) return;
-    isDrawing = false;
-    const cleanupPreview = () => {
-      if (activePreviewGroup) { activePreviewGroup.remove(); activePreviewGroup = null; }
-      else if (currentShape) { currentShape.remove(); }
-      currentShape = null;
-      activeScrollContainer = null;
-      activeScrollSelector = null;
-    };
-    if (!currentShape) { cleanupPreview(); return; }
-
-    const d = {
-      id: Date.now().toString(),
-      url: normUrl(location.href),
-      color: activeColor,
-      type: activeTool === 'draw' ? 'path' : activeTool,
-      ...(activeScrollSelector ? { scrollSelector: activeScrollSelector } : {}),
-    };
-
-    if (activeTool === 'draw') {
-      if (!pathData.includes('L')) { cleanupPreview(); return; } // just a dot
-      d.data = pathData;
-    } else if (activeTool === 'rect' || activeTool === 'blur' || activeTool.startsWith('censor-')) {
-      d.x = currentShape.getAttribute('x'); d.y = currentShape.getAttribute('y');
-      d.w = currentShape.getAttribute('width'); d.h = currentShape.getAttribute('height');
-      if (d.w < 5 && d.h < 5) { cleanupPreview(); return; }
-    } else if (activeTool === 'ellipse') {
-      d.cx = currentShape.getAttribute('cx'); d.cy = currentShape.getAttribute('cy');
-      d.rx = currentShape.getAttribute('rx'); d.ry = currentShape.getAttribute('ry');
-      if (d.rx < 5 && d.ry < 5) { cleanupPreview(); return; }
-    } else if (activeTool === 'line' || activeTool === 'arrow') {
-      d.type = activeTool;
-      const pts = pathData.split(' ');
-      d.x1 = pts[1]; d.y1 = pts[2];
-      d.x2 = pts[4]; d.y2 = pts[5];
-      if (d.x1 === d.x2 && d.y1 === d.y2) { cleanupPreview(); return; }
-    }
-
-    if (activeScrollContainer && d.scrollSelector) {
-      promoteDrawingIfCrossesContainer(d, activeScrollContainer);
-    }
-    cleanupPreview(); // let renderDrawings re-add it with events & clipPath
-    saveDrawingSnapshot();
-    drawings.push(d);
-    saveDrawings();
-    renderDrawings();
-  }, { signal: lifecycleSignal });
 }
 
 // ── Messages ──────────────────────────────────────────────────────────────────
@@ -4155,12 +3073,15 @@ function initNavigationWatchers() {
     closeRichContextMenu,
     openTableHandleMenu,
     openRichContextMenu,
+    setLineBlockType,
   } = createContextMenuModule({
     state,
     clipFromClipboardToActiveNote: (...a) => clipFromClipboardToActiveNote(...a),
     closeDropdowns,
     compressImageBlob: (...a) => compressImageBlob(...a),
     getShadowSelection,
+    insertPlainTextIntoControl,
+    readRawClipboardPayload: (...a) => readRawClipboardPayload(...a),
     showToast,
   });
 
@@ -4222,6 +3143,7 @@ function initNavigationWatchers() {
     readRawClipboardPayload,
     resize,
     saveNote,
+    setLineBlockType,
     showToast,
     toggleInlineToken,
     updateSidebarList,
@@ -4324,80 +3246,6 @@ function showToast(message) {
 
 // ── Offline LaTeX Renderer (delegated to shared assets/wn-render.js) ────────
 const MATH_OPS = window.WNRender.MATH_OPS;
-
-
-
-
-
-// ── Inline Token Model (Active Live-Styled Source vs Collapsed Preview) ──────
-
-
-
-
-
-
-
-
-// Creates an active editable token: <span class="wn-lp-token is-src"><span class="wn-d-open">**</span><span class="wn-tok-body">...</span><span class="wn-d-close">**</span></span>
-
-
-
-
-// ── Block Model (data-block: p | h1..h6 | ul | ol | quote | todo | hr | image | table) ──
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-// ── Mount Standard Markdown Live Preview Editor ──────────────────────────────
 // Interactive spotlight onboarding tour extracted to src/content/onboarding-tour.js & onboarding-steps.js.
 
 })();

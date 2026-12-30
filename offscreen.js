@@ -92,10 +92,52 @@ async function readClipboardInOffscreen() {
   return { plain, html, imageDataUrl };
 }
 
+async function writeClipboardInOffscreen({ text = '', html = '' } = {}) {
+  if (!text) return { ok: false };
+  const target = document.getElementById('wn-offscreen-paste');
+  if (target) {
+    let wrote = false;
+    const onCopy = (ev) => {
+      try {
+        ev.clipboardData?.setData('text/plain', text);
+        if (html) ev.clipboardData?.setData('text/html', html);
+        ev.preventDefault();
+        ev.stopPropagation();
+        wrote = true;
+      } catch (_) {}
+    };
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.addEventListener('copy', onCopy, true);
+    document.body.appendChild(ta);
+    try {
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      if (document.execCommand('copy') && wrote) return { ok: true };
+    } catch (_) {} finally {
+      ta.removeEventListener('copy', onCopy, true);
+      ta.remove();
+    }
+  }
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return { ok: true }; } catch (_) {}
+  }
+  return { ok: false };
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (!msg || msg.target !== 'offscreen' || msg.action !== 'READ_CLIPBOARD') return;
-  readClipboardInOffscreen()
-    .then((res) => sendResponse(res))
-    .catch((e) => sendResponse({ plain: '', html: '', imageDataUrl: '', error: e?.message || 'Read failed' }));
-  return true;
+  if (!msg || msg.target !== 'offscreen') return;
+  if (msg.action === 'READ_CLIPBOARD') {
+    readClipboardInOffscreen()
+      .then((res) => sendResponse(res))
+      .catch((e) => sendResponse({ plain: '', html: '', imageDataUrl: '', error: e?.message || 'Read failed' }));
+    return true;
+  }
+  if (msg.action === 'WRITE_CLIPBOARD') {
+    writeClipboardInOffscreen({ text: msg.text || '', html: msg.html || '' })
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
 });

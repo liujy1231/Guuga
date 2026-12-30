@@ -9,12 +9,19 @@ import {
   TOKEN_SPEC, createRenderedToken, createActiveEditableToken,
   syncMathBlockLivePreview, collapseTokenEl,
 } from './inline-tokens.js';
-import { createCodeBlockElement } from './code-blocks.js';
+import { createCodeBlockElement, renumberOrderedLists } from './code-blocks.js';
+import { writePlainTextToClipboard } from './selection-ops.js';
 import {
   renderTableCellContent, getTableAlignsArray, readTableCellMd,
-  createTableBlockElement, syncTableHandles, clearTableSelectionHighlights,
+  createTableBlockElement, clearTableSelectionHighlights,
   serializeTableBlockToMarkdown, serializeTableBlockToHtml,
 } from './tables.js';
+import {
+  getCtxTableCellCoords, makeCtxTableCell, insertTableRowAt, moveTableRow,
+  moveTableRowTo, duplicateTableRow, deleteTableRow, insertTableColAt,
+  moveTableCol, moveTableColTo, setTableColAlign, duplicateTableCol,
+  deleteTableCol, sortTableByCol,
+} from './table-actions.js';
 import {
   isAtomicBlock, createLineElement, serializeInlineNodes,
   getLineOfNode, placeCaretInside, unwrapInlineToken,
@@ -27,33 +34,39 @@ export function createContextMenuModule(deps) {
     closeDropdowns,
     compressImageBlob,
     getShadowSelection,
+    insertPlainTextIntoControl,
+    readRawClipboardPayload,
     showToast,
   } = deps;
 
-function toggleInlineToken(nb, kind, persist, savedRange = null) {
+function isSingleEditableLineRange(nb, range) {
+  if (!range || range.startContainer === nb || range.endContainer === nb || range.commonAncestorContainer === nb || !nb.contains(range.commonAncestorContainer)) return false;
+  const sLine = getLineOfNode(nb, range.startContainer);
+  return !!(sLine && sLine === getLineOfNode(nb, range.endContainer) && !isAtomicBlock(sLine));
+}
+
+function toggleInlineToken(nb, kind, persist, savedRange = null, pushHistory = null) {
   const spec = TOKEN_SPEC[kind];
-  if (!spec) return;
+  if (!spec) return false;
   const sel = getShadowSelection();
   const range = savedRange || (sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null);
-  if (!range || (!nb.contains(range.commonAncestorContainer) && nb !== range.commonAncestorContainer)) return;
+  if (!isSingleEditableLineRange(nb, range)) return false;
 
   // If already inside a token of the same kind -> unwrap cleanly
   const curTok = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.('.wn-lp-token');
   if (curTok && curTok.getAttribute('data-kind') === kind) {
+    pushHistory?.(true);
     const inner = (curTok.querySelector('.wn-tok-body')?.textContent || curTok.textContent || '').replace(/\u200B/g, '');
     const tn = document.createTextNode(inner);
     curTok.replaceWith(tn);
     if (sel) {
       const r = document.createRange();
-      r.selectNodeContents(tn);
-      r.collapse(false);
-      sel.removeAllRanges();
-      sel.addRange(r);
+      r.selectNodeContents(tn); r.collapse(false); sel.removeAllRanges(); sel.addRange(r);
     }
-    persist();
-    return;
+    persist(); return true;
   }
 
+  pushHistory?.(true);
   const selectedText = range.toString().replace(/\u200B/g, '');
   if (selectedText) {
     range.deleteContents();
@@ -63,10 +76,7 @@ function toggleInlineToken(nb, kind, persist, savedRange = null) {
     tok.after(exit);
     if (sel) {
       const r = document.createRange();
-      r.setStart(exit, 1);
-      r.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(r);
+      r.setStart(exit, 1); r.collapse(true); sel.removeAllRanges(); sel.addRange(r);
     }
   } else {
     // Collapsed cursor: create active live-styled token with caret inside body!
@@ -75,302 +85,52 @@ function toggleInlineToken(nb, kind, persist, savedRange = null) {
     placeCaretInside(tok.querySelector('.wn-tok-body'), true);
   }
   persist();
+  return true;
 }
 
-function clearSelectionInEditor(nb, persist, savedRange = null) {
+function clearSelectionInEditor(nb, persist, savedRange = null, pushHistory = null) {
   const sel = getShadowSelection();
   const range = savedRange || (sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null);
-  if (!range) return;
+  if (!range) return false;
   const curTok = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.('.wn-lp-token');
-  if (curTok && range.collapsed) {
+  if (curTok && !curTok.closest('.wn-table-block, .wn-code-block, .wn-img-block') && (range.collapsed || curTok.contains(range.endContainer))) {
+    pushHistory?.(true);
     unwrapInlineToken(curTok, false, persist);
-    return;
-  }
-  if (curTok && !range.collapsed && curTok.contains(range.endContainer)) {
-    unwrapInlineToken(curTok, false, persist);
-    return;
+    return true;
   }
   if (!range.collapsed) {
-    const plain = range.toString().replace(/\u200B/g, '').replace(/(\*\*|~~|==|`|%%|\$|\*)/g, '');
-    range.deleteContents();
-    const tn = document.createTextNode(plain);
-    range.insertNode(tn);
-    if (sel) {
-      const nr = document.createRange();
-      nr.setStartAfter(tn);
-      nr.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(nr);
+    if (isSingleEditableLineRange(nb, range)) {
+      pushHistory?.(true);
+      const plain = range.toString().replace(/\u200B/g, '').replace(/(\*\*|~~|==|`|%%|\$|\*)/g, '');
+      range.deleteContents();
+      const tn = document.createTextNode(plain);
+      range.insertNode(tn);
+      if (sel) {
+        const nr = document.createRange();
+        nr.setStartAfter(tn); nr.collapse(true); sel.removeAllRanges(); sel.addRange(nr);
+      }
+      persist(true); return true;
     }
+    const allLines = Array.from(nb.children);
+    const sLine = range.startContainer === nb ? allLines[Math.min(range.startOffset, Math.max(0, allLines.length - 1))] : getLineOfNode(nb, range.startContainer);
+    const eLine = range.endContainer === nb ? allLines[Math.max(0, Math.min(range.endOffset - 1, allLines.length - 1))] : getLineOfNode(nb, range.endContainer);
+    const sIdx = Math.max(0, allLines.indexOf(sLine));
+    const eIdx = eLine ? allLines.indexOf(eLine) : (allLines.length - 1);
+    const toks = [];
+    for (let i = Math.min(sIdx, eIdx); i <= Math.max(sIdx, eIdx); i++) {
+      const ln = allLines[i];
+      if (ln && !isAtomicBlock(ln)) toks.push(...ln.querySelectorAll('.wn-lp-token'));
+    }
+    if (!toks.length) return false;
+    pushHistory?.(true);
+    toks.forEach((tok) => unwrapInlineToken(tok, false, () => {}));
     persist(true);
+    return true;
   }
+  return false;
 }
 
-// ── Table & Block Editing Helpers for Cascading Context Menu ─────────────────
-function getCtxTableCellCoords(cellEl) {
-  const tblBlock = cellEl?.closest?.('.wn-table-block');
-  const tr = cellEl?.closest?.('tr');
-  if (!tblBlock || !tr) return null;
-  const isHeader = cellEl.tagName === 'TH' || !!tr.closest('thead');
-  const colIdx = Array.prototype.indexOf.call(tr.children, cellEl);
-  const bodyRows = Array.from(tblBlock.querySelectorAll('tbody tr'));
-  const rowIdx = isHeader ? -1 : bodyRows.indexOf(tr);
-  const colCount = Math.max(1, tblBlock.querySelectorAll('thead tr th').length);
-  return { tblBlock, tr, isHeader, rowIdx, colIdx, bodyRows, colCount };
-}
-
-function makeCtxTableCell(tagName, align = 'left', mdVal = '') {
-  const cell = document.createElement(tagName);
-  cell.setAttribute('contenteditable', 'true');
-  cell.setAttribute('spellcheck', 'false');
-  cell.setAttribute('data-align', align || 'left');
-  renderTableCellContent(cell, mdVal);
-  return cell;
-}
-
-function insertTableRowAt(cellEl, position, ctx) {
-  const info = getCtxTableCellCoords(cellEl);
-  if (!info) return;
-  const { tblBlock, tr, isHeader, colIdx, colCount } = info;
-  const aligns = getTableAlignsArray(tblBlock, colCount);
-  const tbody = tblBlock.querySelector('tbody');
-  if (!tbody) return;
-  ctx.pushHistory(true);
-  const newTr = document.createElement('tr');
-  for (let i = 0; i < colCount; i++) newTr.appendChild(makeCtxTableCell('td', aligns[i], ''));
-  if (isHeader || position === 'below') {
-    if (isHeader) tbody.prepend(newTr);
-    else tr.after(newTr);
-  } else {
-    tr.before(newTr);
-  }
-  const target = newTr.children[Math.max(0, Math.min(colIdx, colCount - 1))];
-  requestAnimationFrame(() => syncTableHandles(tblBlock));
-  if (target) ctx.focusTableCell(target, false);
-  ctx.persist(true);
-}
-
-function moveTableRow(cellEl, dir, ctx) {
-  const info = getCtxTableCellCoords(cellEl);
-  if (!info || info.isHeader) return;
-  const { tblBlock, tr, rowIdx, colIdx, bodyRows } = info;
-  const targetIdx = rowIdx + dir;
-  if (targetIdx < 0 || targetIdx >= bodyRows.length) return;
-  ctx.pushHistory(true);
-  if (dir < 0) bodyRows[targetIdx].before(tr);
-  else bodyRows[targetIdx].after(tr);
-  requestAnimationFrame(() => syncTableHandles(tblBlock));
-  const focusCell = tr.children[Math.max(0, colIdx)];
-  if (focusCell) ctx.focusTableCell(focusCell, true);
-  ctx.persist(true);
-}
-
-function moveTableRowTo(tblBlock, fromIdx, toIdx, ctx) {
-  const bodyRows = Array.from(tblBlock?.querySelectorAll('tbody tr') || []);
-  if (fromIdx < 0 || fromIdx >= bodyRows.length || toIdx < 0 || toIdx >= bodyRows.length || fromIdx === toIdx) return;
-  const moving = bodyRows[fromIdx];
-  const ref = bodyRows[toIdx];
-  ctx.pushHistory(true);
-  if (toIdx < fromIdx) ref.before(moving);
-  else ref.after(moving);
-  requestAnimationFrame(() => syncTableHandles(tblBlock));
-  const focusCell = moving.children[0];
-  if (focusCell) ctx.focusTableCell(focusCell, true);
-  ctx.persist(true);
-}
-
-function duplicateTableRow(cellEl, ctx) {
-  const info = getCtxTableCellCoords(cellEl);
-  if (!info || info.isHeader) return;
-  const { tblBlock, tr, colIdx, colCount } = info;
-  const aligns = getTableAlignsArray(tblBlock, colCount);
-  ctx.pushHistory(true);
-  const newTr = document.createElement('tr');
-  Array.from(tr.children).forEach((c, i) => {
-    newTr.appendChild(makeCtxTableCell('td', aligns[i] || 'left', readTableCellMd(c)));
-  });
-  tr.after(newTr);
-  requestAnimationFrame(() => syncTableHandles(tblBlock));
-  const target = newTr.children[Math.max(0, Math.min(colIdx, colCount - 1))];
-  if (target) ctx.focusTableCell(target, true);
-  ctx.persist(true);
-}
-
-function deleteTableRow(cellEl, ctx) {
-  const info = getCtxTableCellCoords(cellEl);
-  if (!info || info.isHeader || info.bodyRows.length <= 1) return;
-  const { tblBlock, tr, rowIdx, colIdx, bodyRows } = info;
-  ctx.pushHistory(true);
-  const nextRow = bodyRows[rowIdx + 1] || bodyRows[rowIdx - 1];
-  tr.remove();
-  requestAnimationFrame(() => syncTableHandles(tblBlock));
-  const target = nextRow?.children?.[Math.max(0, colIdx)];
-  if (target) ctx.focusTableCell(target, true);
-  ctx.persist(true);
-}
-
-function insertTableColAt(cellEl, side, ctx) {
-  const info = getCtxTableCellCoords(cellEl);
-  if (!info) return;
-  const { tblBlock, rowIdx, colIdx, colCount } = info;
-  const at = side === 'left' ? colIdx : colIdx + 1;
-  const aligns = getTableAlignsArray(tblBlock, colCount);
-  aligns.splice(at, 0, 'left');
-  ctx.pushHistory(true);
-  tblBlock.setAttribute('data-aligns', JSON.stringify(aligns));
-  const hTr = tblBlock.querySelector('thead tr');
-  const newTh = makeCtxTableCell('th', 'left', '');
-  if (hTr) {
-    if (at >= hTr.children.length) hTr.appendChild(newTh);
-    else hTr.children[at].before(newTh);
-  }
-  tblBlock.querySelectorAll('tbody tr').forEach((r) => {
-    const newTd = makeCtxTableCell('td', 'left', '');
-    if (at >= r.children.length) r.appendChild(newTd);
-    else r.children[at].before(newTd);
-  });
-  requestAnimationFrame(() => syncTableHandles(tblBlock));
-  const targetRow = rowIdx < 0 ? hTr : tblBlock.querySelectorAll('tbody tr')[rowIdx];
-  const target = targetRow?.children?.[at] || newTh;
-  if (target) ctx.focusTableCell(target, true);
-  ctx.persist(true);
-}
-
-function moveTableCol(cellEl, dir, ctx) {
-  const info = getCtxTableCellCoords(cellEl);
-  if (!info) return;
-  const { tblBlock, rowIdx, colIdx, colCount } = info;
-  const targetIdx = colIdx + dir;
-  if (targetIdx < 0 || targetIdx >= colCount) return;
-  const aligns = getTableAlignsArray(tblBlock, colCount);
-  [aligns[colIdx], aligns[targetIdx]] = [aligns[targetIdx], aligns[colIdx]];
-  ctx.pushHistory(true);
-  tblBlock.setAttribute('data-aligns', JSON.stringify(aligns));
-  tblBlock.querySelectorAll('tr').forEach((tr) => {
-    const cells = tr.children;
-    if (colIdx >= cells.length || targetIdx >= cells.length) return;
-    const moving = cells[colIdx];
-    const ref = cells[targetIdx];
-    if (dir < 0) ref.before(moving);
-    else ref.after(moving);
-  });
-  requestAnimationFrame(() => syncTableHandles(tblBlock));
-  const targetTr = rowIdx < 0 ? tblBlock.querySelector('thead tr') : tblBlock.querySelectorAll('tbody tr')[rowIdx];
-  const focusCell = targetTr?.children?.[targetIdx];
-  if (focusCell) ctx.focusTableCell(focusCell, true);
-  ctx.persist(true);
-}
-
-function moveTableColTo(tblBlock, fromIdx, toIdx, ctx) {
-  const hTr = tblBlock?.querySelector('thead tr');
-  const colCount = hTr ? hTr.children.length : 0;
-  if (fromIdx < 0 || fromIdx >= colCount || toIdx < 0 || toIdx >= colCount || fromIdx === toIdx) return;
-  const aligns = getTableAlignsArray(tblBlock, colCount);
-  const [movedAlign] = aligns.splice(fromIdx, 1);
-  aligns.splice(toIdx, 0, movedAlign);
-  ctx.pushHistory(true);
-  tblBlock.setAttribute('data-aligns', JSON.stringify(aligns));
-  tblBlock.querySelectorAll('tr').forEach((tr) => {
-    const cells = tr.children;
-    if (fromIdx >= cells.length || toIdx >= cells.length) return;
-    const moving = cells[fromIdx];
-    const ref = cells[toIdx];
-    if (toIdx < fromIdx) ref.before(moving);
-    else ref.after(moving);
-  });
-  requestAnimationFrame(() => syncTableHandles(tblBlock));
-  const focusCell = tblBlock.querySelectorAll('thead tr th')[toIdx];
-  if (focusCell) ctx.focusTableCell(focusCell, true);
-  ctx.persist(true);
-}
-
-function setTableColAlign(cellEl, align, ctx) {
-  const info = getCtxTableCellCoords(cellEl);
-  if (!info) return;
-  const { tblBlock, colIdx, colCount } = info;
-  const aligns = getTableAlignsArray(tblBlock, colCount);
-  aligns[colIdx] = align;
-  ctx.pushHistory(true);
-  tblBlock.setAttribute('data-aligns', JSON.stringify(aligns));
-  tblBlock.querySelectorAll('tr').forEach((tr) => {
-    const c = tr.children[colIdx];
-    if (c) c.setAttribute('data-align', align);
-  });
-  ctx.persist(true);
-}
-
-function duplicateTableCol(cellEl, ctx) {
-  const info = getCtxTableCellCoords(cellEl);
-  if (!info) return;
-  const { tblBlock, rowIdx, colIdx, colCount } = info;
-  const aligns = getTableAlignsArray(tblBlock, colCount);
-  const colAlign = aligns[colIdx] || 'left';
-  aligns.splice(colIdx + 1, 0, colAlign);
-  ctx.pushHistory(true);
-  tblBlock.setAttribute('data-aligns', JSON.stringify(aligns));
-  const hTr = tblBlock.querySelector('thead tr');
-  if (hTr && hTr.children[colIdx]) {
-    const hVal = readTableCellMd(hTr.children[colIdx]);
-    hTr.children[colIdx].after(makeCtxTableCell('th', colAlign, hVal));
-  }
-  tblBlock.querySelectorAll('tbody tr').forEach((r) => {
-    if (r.children[colIdx]) {
-      r.children[colIdx].after(makeCtxTableCell('td', colAlign, readTableCellMd(r.children[colIdx])));
-    }
-  });
-  requestAnimationFrame(() => syncTableHandles(tblBlock));
-  const targetTr = rowIdx < 0 ? hTr : tblBlock.querySelectorAll('tbody tr')[rowIdx];
-  const focusCell = targetTr?.children?.[colIdx + 1];
-  if (focusCell) ctx.focusTableCell(focusCell, true);
-  ctx.persist(true);
-}
-
-function deleteTableCol(cellEl, ctx) {
-  const info = getCtxTableCellCoords(cellEl);
-  if (!info || info.colCount <= 1) return;
-  const { tblBlock, rowIdx, colIdx, colCount } = info;
-  const aligns = getTableAlignsArray(tblBlock, colCount);
-  aligns.splice(colIdx, 1);
-  ctx.pushHistory(true);
-  tblBlock.setAttribute('data-aligns', JSON.stringify(aligns));
-  tblBlock.querySelectorAll('tr').forEach((r) => {
-    if (r.children[colIdx]) r.children[colIdx].remove();
-  });
-  requestAnimationFrame(() => syncTableHandles(tblBlock));
-  const nextCol = Math.min(colIdx, colCount - 2);
-  const targetTr = rowIdx < 0 ? tblBlock.querySelector('thead tr') : tblBlock.querySelectorAll('tbody tr')[rowIdx];
-  const focusCell = targetTr?.children?.[nextCol];
-  if (focusCell) ctx.focusTableCell(focusCell, true);
-  ctx.persist(true);
-}
-
-function sortTableByCol(cellEl, dir, ctx) {
-  const info = getCtxTableCellCoords(cellEl);
-  if (!info || info.bodyRows.length < 2) return;
-  const { tblBlock, colIdx, bodyRows } = info;
-  const tbody = tblBlock.querySelector('tbody');
-  if (!tbody) return;
-  ctx.pushHistory(true);
-  const sorted = [...bodyRows].sort((trA, trB) => {
-    const a = readTableCellMd(trA.children[colIdx]);
-    const b = readTableCellMd(trB.children[colIdx]);
-    const aTrim = a.trim();
-    const bTrim = b.trim();
-    if (!aTrim && !bTrim) return 0;
-    if (!aTrim) return 1;
-    if (!bTrim) return -1;
-    const numRe = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
-    if (numRe.test(aTrim) && numRe.test(bTrim)) {
-      const diff = Number(aTrim) - Number(bTrim);
-      if (diff !== 0) return diff * dir;
-    }
-    return a.localeCompare(b, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' }) * dir;
-  });
-  sorted.forEach(tr => tbody.appendChild(tr));
-  requestAnimationFrame(() => syncTableHandles(tblBlock));
-  ctx.persist(true);
-}
-
+// ── Table & Block Editing Helpers (table actions extracted to ./table-actions.js) ──
 function setLineBlockType(nb, lineEl, targetType, persist, pushHistory) {
   const line = lineEl && lineEl.parentNode === nb && !isAtomicBlock(lineEl) ? lineEl : null;
   if (!line) return;
@@ -387,6 +147,7 @@ function setLineBlockType(nb, lineEl, targetType, persist, pushHistory) {
   const newEl = createLineElement(nextMd);
   newEl.classList.add('is-active');
   line.replaceWith(newEl);
+  renumberOrderedLists(nb);
   const focusTarget = targetType === 'todo' ? (newEl.querySelector('.wn-todo-text') || newEl) : newEl;
   placeCaretInside(focusTarget, true);
   persist(true);
@@ -580,12 +341,13 @@ function openRichContextMenu(clientX, clientY, ctx) {
   if (!containers) return;
   const { menu, sub } = containers;
 
-  const { nb, savedRange, persist, pushHistory, noteEl, note, cellEl, lineEl } = ctx;
+  const { nb, savedRange, persist, pushHistory, noteEl, note, cellEl, lineEl, codeInput } = ctx;
   if (cellEl) cellEl.classList.add('wn-ctx-cell');
 
   const hasRangeSel = !!(savedRange && !savedRange.collapsed && savedRange.toString().replace(/\u200B/g, '').length > 0);
+  const hasCtrlSel = !!(codeInput && (codeInput.selectionEnd ?? 0) > (codeInput.selectionStart ?? 0));
   const selAtomic = nb.querySelector('.wn-img-item.is-selected, .wn-img-block.is-selected, .wn-table-block.is-selected');
-  const canCopyCut = hasRangeSel || !!selAtomic;
+  const canCopyCut = hasRangeSel || hasCtrlSel || !!selAtomic || !!noteEl?._wnIsAllSelected?.();
   const curBlockType = (lineEl && !isAtomicBlock(lineEl)) ? (lineEl.getAttribute('data-block') || 'p') : null;
   const tblCoords = cellEl ? getCtxTableCellCoords(cellEl) : null;
   const curColAlign = tblCoords ? (getTableAlignsArray(tblCoords.tblBlock, tblCoords.colCount)[tblCoords.colIdx] || 'left') : 'left';
@@ -772,13 +534,10 @@ function openRichContextMenu(clientX, clientY, ctx) {
     closeRichContextMenu();
     if (!cmd) return;
 
-    if (TOKEN_SPEC[cmd]) {
-      toggleInlineToken(nb, cmd, persist, savedRange);
-      return;
-    }
+    if (TOKEN_SPEC[cmd]) { toggleInlineToken(nb, cmd, persist, savedRange, pushHistory); return; }
     if (cmd === 'clear') {
-      clearSelectionInEditor(nb, persist, savedRange);
-      return;
+      const rClear = noteEl?._wnIsAllSelected?.() ? (() => { const r = document.createRange(); r.selectNodeContents(nb); return r; })() : savedRange;
+      clearSelectionInEditor(nb, persist, rClear, pushHistory); return;
     }
     if (cmd === 'link-internal' || cmd === 'link-external') {
       insertInlineLink(cmd === 'link-external');
@@ -858,16 +617,30 @@ function openRichContextMenu(clientX, clientY, ctx) {
       return;
     }
     if (cmd === 'edit-copy' || cmd === 'edit-cut') {
-      const sel = getShadowSelection();
-      if (savedRange && sel) {
-        sel.removeAllRanges();
-        sel.addRange(savedRange);
+      const isCut = cmd === 'edit-cut';
+      if (noteEl?._wnIsAllSelected?.()) { await (isCut ? noteEl._wnCutSelection?.() : noteEl._wnCopySelection?.()); return; }
+      if (codeInput && (codeInput.selectionEnd ?? 0) > (codeInput.selectionStart ?? 0)) {
+        const s = codeInput.selectionStart ?? 0; const en = codeInput.selectionEnd ?? 0;
+        const ok = await writePlainTextToClipboard(codeInput.value.slice(s, en), { shadowRoot: st.shadow });
+        if (isCut && ok) { codeInput.focus?.({ preventScroll: true }); codeInput.setRangeText?.('', s, en, 'start'); codeInput.dispatchEvent?.(new Event('input', { bubbles: true })); }
+        return;
       }
+      const sel = getShadowSelection();
+      if (savedRange && sel) { sel.removeAllRanges(); sel.addRange(savedRange); }
+      const seqKey = isCut ? 'lastShadowCutSeq' : 'lastShadowCopySeq';
+      const seqBefore = st[seqKey];
       nb.focus();
-      document.execCommand(cmd === 'edit-cut' ? 'cut' : 'copy');
+      document.execCommand(isCut ? 'cut' : 'copy');
+      const scopedCell = (cellEl && savedRange && cellEl.contains(savedRange.commonAncestorContainer)) ? cellEl : null;
+      if (st[seqKey] === seqBefore) await (isCut ? noteEl?._wnCutSelection?.({ targetRange: savedRange, targetCell: scopedCell }) : noteEl?._wnCopySelection?.({ targetRange: savedRange, targetCell: scopedCell }));
       return;
     }
     if (cmd === 'edit-paste' || cmd === 'edit-paste-plain') {
+      if (!noteEl?._wnIsAllSelected?.() && codeInput && typeof readRawClipboardPayload === 'function') {
+        const p = await readRawClipboardPayload();
+        if (p?.plain) { codeInput.focus?.({ preventScroll: true }); insertPlainTextIntoControl?.(codeInput, p.plain); }
+        return;
+      }
       if (noteEl && typeof noteEl._wnPasteFromClipboard === 'function') {
         await noteEl._wnPasteFromClipboard({
           plainOnly: cmd === 'edit-paste-plain',
@@ -881,14 +654,8 @@ function openRichContextMenu(clientX, clientY, ctx) {
       return;
     }
     if (cmd === 'edit-select-all') {
-      nb.focus();
-      const sel = getShadowSelection();
-      if (sel) {
-        const r = document.createRange();
-        r.selectNodeContents(nb);
-        sel.removeAllRanges();
-        sel.addRange(r);
-      }
+      if (typeof noteEl?._wnSelectAll === 'function') noteEl._wnSelectAll();
+      else { nb.focus(); const sel = getShadowSelection(); if (sel) { const r = document.createRange(); r.selectNodeContents(nb); sel.removeAllRanges(); sel.addRange(r); } }
       return;
     }
 

@@ -229,6 +229,18 @@ test('looksLikeRawMarkdownSource, wrapInlineMarker, and cleanDomMarkdownOutput',
   assert.equal(cleanDomMarkdownOutput('  text  \r\n  - nested\r\n```\n  keep indent\n```'), 'text\n  - nested\n```\n  keep indent\n```');
 });
 
+test('BUG-032: looksLikeRawMarkdownSource and normalizeAiMarkdown support pipeless, single-dash, fullwidth, and spaced GFM tables', () => {
+  assert.equal(looksLikeRawMarkdownSource('方式 | 风险\n- | -\n预购 | 延期'), true);
+  assert.equal(looksLikeRawMarkdownSource('方式 ｜ 风险\n--- ｜ ---\n预购 ｜ 延期'), true);
+  assert.equal(looksLikeRawMarkdownSource('```md\n方式 | 风险\n- | -\n```'), true);
+  assert.equal(looksLikeRawMarkdownSource('a | b\nplain text'), false);
+
+  const raw = '方式 ｜ 风险\r\n— ｜ –\r\n\r\n预购 ｜ A &amp; B';
+  const expected = '方式 | 风险\n-- | --\n预购 | A & B';
+  assert.equal(normalizeAiMarkdown(raw), expected);
+  assert.equal(normalizeAiMarkdown(expected), expected);
+});
+
 test('parsers.js exports MATH_SYMBOL_UNICODE_TO_TEX and convertUnicodeMathText runs without ReferenceError', () => {
   assert.equal(MATH_SYMBOL_UNICODE_TO_TEX['α'], '\\alpha');
   assert.equal(MATH_SYMBOL_UNICODE_TO_TEX['⊨'], '\\models');

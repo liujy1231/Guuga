@@ -94,6 +94,10 @@
   const VERBATIM_TEX_CMDS = new Set(['text', 'mathrm', 'texttt', 'textsf', 'tt', 'operatorname', 'mathcal', 'mathbb', 'mathscr', 'mathfrak', 'begin', 'end']);
 
   function normalizeBareLatexSymbols(tex) {
+    const core = globalThis.WNCore;
+    if (core && typeof core.normalizeBareLatexInTex === 'function') {
+      return core.normalizeBareLatexInTex(tex);
+    }
     if (!tex || typeof tex !== 'string') return tex || '';
     let out = '', i = 0;
     while (i < tex.length) {
@@ -720,13 +724,21 @@
   }
 
   function isTableSepLine(line) {
-    const t = (line || '').trim().replace(/｜/g, '|');
+    const core = globalThis.WNCore;
+    if (core && typeof core.isTableSeparatorLine === 'function') {
+      return core.isTableSeparatorLine(line);
+    }
+    const t = (line || '').trim().replace(/｜/g, '|').replace(/[–—]/g, '--');
     if (!t || !t.includes('-')) return false;
     if (/^\|\s*:?-{2,}:?\s*\|$/.test(t)) return true;
-    return /^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(t);
+    return /^\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(t);
   }
 
   function splitTableRow(line) {
+    const core = globalThis.WNCore;
+    if (core && typeof core.splitTableRow === 'function') {
+      return core.splitTableRow(line);
+    }
     let s = (line || '').trim();
     if (s.startsWith('|')) s = s.slice(1);
     if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
@@ -753,6 +765,10 @@
   }
 
   function parseTableAlign(sepCell) {
+    const core = globalThis.WNCore;
+    if (core && typeof core.parseTableAlign === 'function') {
+      return core.parseTableAlign(sepCell);
+    }
     const s = (sepCell || '').trim();
     const left = s.startsWith(':');
     const right = s.endsWith(':');

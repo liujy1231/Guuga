@@ -88,7 +88,7 @@ export function escapeCellPipesOutsideMath(line) {
 
 export function escapeTableCellMd(text) {
   return String(text ?? '')
-    .replace(/\u200B/g, '')
+    .replace(/[\u200B\uFEFF]/g, '')
     .replace(/\u00A0/g, ' ')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
@@ -101,10 +101,75 @@ export function escapeTableCellMd(text) {
 }
 
 export function isTableSeparatorLine(line) {
-  const t = (line || '').trim().replace(/｜/g, '|');
+  const t = (line || '').trim().replace(/｜/g, '|').replace(/[–—]/g, '--');
   if (!t || !t.includes('-')) return false;
   if (/^\|\s*:?-{2,}:?\s*\|$/.test(t)) return true;
-  return /^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(t);
+  return /^\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(t);
+}
+
+export function hasGfmTableBlock(rawText) {
+  if (!rawText || typeof rawText !== 'string' || !/[|｜]/.test(rawText)) return false;
+  const lines = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  let activeFence = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (activeFence) {
+      if (isFenceClose(line, activeFence.char, activeFence.len)) activeFence = null;
+      continue;
+    }
+    const open = matchFenceOpen(line);
+    if (open) {
+      activeFence = open;
+      continue;
+    }
+    if (/[|｜]/.test(line) && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function cleanGfmTableLines(rawLines) {
+  const lines = Array.isArray(rawLines) ? rawLines : String(rawLines ?? '').split('\n');
+  const hasPipe = (s) => /[|｜]/.test(s || '');
+  const normSep = (s) => s.replace(/｜/g, '|').replace(/[–—]/g, '--');
+  const compacted = [];
+  for (let i = 0; i < lines.length; i++) {
+    const cur = lines[i];
+    if (cur.trim() === '' && compacted.length > 0 && i + 1 < lines.length) {
+      const prev = compacted[compacted.length - 1];
+      const next = lines[i + 1];
+      if (hasPipe(prev) && isTableSeparatorLine(next)) continue;
+      if (isTableSeparatorLine(prev) && hasPipe(next) && !isTableSeparatorLine(next) &&
+          !matchFenceOpen(next) && !/^\s*#{1,6}\s/.test(next)) continue;
+    }
+    compacted.push(cur);
+  }
+  const out = [];
+  let inTable = false;
+  for (let i = 0; i < compacted.length; i++) {
+    const cur = compacted[i];
+    if (i + 1 < compacted.length && hasPipe(cur) && isTableSeparatorLine(compacted[i + 1])) {
+      out.push(decodeHtmlEntitiesSafe(cur.replace(/｜/g, '|')));
+      out.push(normSep(compacted[i + 1]));
+      inTable = true;
+      i++;
+      continue;
+    }
+    if (inTable && hasPipe(cur) && !isTableSeparatorLine(cur) &&
+        !matchFenceOpen(cur) && !/^\s*#{1,6}\s/.test(cur)) {
+      out.push(decodeHtmlEntitiesSafe(cur.replace(/｜/g, '|')));
+      continue;
+    }
+    inTable = false;
+    if (/^\s*[|｜].*[|｜]\s*$/.test(cur)) {
+      const norm = cur.replace(/｜/g, '|');
+      out.push(isTableSeparatorLine(norm) ? normSep(norm) : decodeHtmlEntitiesSafe(norm));
+    } else {
+      out.push(cur);
+    }
+  }
+  return out;
 }
 
 export function splitTableRow(line) {
@@ -306,7 +371,7 @@ export function convertTsvToGfmTable(rawText) {
   if (/```|~~~/.test(rawText)) return null;
   if (!rawText.includes('\t')) return null;
   const parsed = parseTsvMatrix(rawText);
-  if (parsed.length < 2) return null;
+  if (parsed.length < 2 || parsed[0].length < 2) return null;
   const tabRows = parsed.filter((r) => r.length >= 2).length;
   if (tabRows < Math.max(2, Math.floor(parsed.length * 0.7))) return null;
   return formatRowsAsGfmTable(parsed);

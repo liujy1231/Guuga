@@ -183,11 +183,13 @@
     WN_TABLE_MAX_ROWS: () => WN_TABLE_MAX_ROWS,
     alignToSep: () => alignToSep,
     chooseCodeFence: () => chooseCodeFence,
+    cleanGfmTableLines: () => cleanGfmTableLines,
     convertEmbeddedTsvToGfmTables: () => convertEmbeddedTsvToGfmTables,
     convertTsvToGfmTable: () => convertTsvToGfmTable,
     decodeHtmlEntitiesSafe: () => decodeHtmlEntitiesSafe,
     escapeCellPipesOutsideMath: () => escapeCellPipesOutsideMath,
     escapeTableCellMd: () => escapeTableCellMd,
+    hasGfmTableBlock: () => hasGfmTableBlock,
     isFenceClose: () => isFenceClose,
     isTableOversized: () => isTableOversized,
     isTableSeparatorLine: () => isTableSeparatorLine,
@@ -279,13 +281,74 @@
     return out;
   }
   function escapeTableCellMd(text) {
-    return String(text ?? "").replace(/\u200B/g, "").replace(/\u00A0/g, " ").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/<br\s*\/?>/gi, "\n").split("\n").map((part) => escapeCellPipesOutsideMath(part).trim()).filter((part, idx, arr) => part.length > 0 || arr.length > 1 && idx > 0 && idx < arr.length - 1).join("<br>").trim();
+    return String(text ?? "").replace(/[\u200B\uFEFF]/g, "").replace(/\u00A0/g, " ").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/<br\s*\/?>/gi, "\n").split("\n").map((part) => escapeCellPipesOutsideMath(part).trim()).filter((part, idx, arr) => part.length > 0 || arr.length > 1 && idx > 0 && idx < arr.length - 1).join("<br>").trim();
   }
   function isTableSeparatorLine(line) {
-    const t2 = (line || "").trim().replace(/｜/g, "|");
+    const t2 = (line || "").trim().replace(/｜/g, "|").replace(/[–—]/g, "--");
     if (!t2 || !t2.includes("-")) return false;
     if (/^\|\s*:?-{2,}:?\s*\|$/.test(t2)) return true;
-    return /^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(t2);
+    return /^\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(t2);
+  }
+  function hasGfmTableBlock(rawText) {
+    if (!rawText || typeof rawText !== "string" || !/[|｜]/.test(rawText)) return false;
+    const lines = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+    let activeFence = null;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (activeFence) {
+        if (isFenceClose(line, activeFence.char, activeFence.len)) activeFence = null;
+        continue;
+      }
+      const open = matchFenceOpen(line);
+      if (open) {
+        activeFence = open;
+        continue;
+      }
+      if (/[|｜]/.test(line) && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function cleanGfmTableLines(rawLines) {
+    const lines = Array.isArray(rawLines) ? rawLines : String(rawLines ?? "").split("\n");
+    const hasPipe = (s) => /[|｜]/.test(s || "");
+    const normSep = (s) => s.replace(/｜/g, "|").replace(/[–—]/g, "--");
+    const compacted = [];
+    for (let i = 0; i < lines.length; i++) {
+      const cur = lines[i];
+      if (cur.trim() === "" && compacted.length > 0 && i + 1 < lines.length) {
+        const prev = compacted[compacted.length - 1];
+        const next = lines[i + 1];
+        if (hasPipe(prev) && isTableSeparatorLine(next)) continue;
+        if (isTableSeparatorLine(prev) && hasPipe(next) && !isTableSeparatorLine(next) && !matchFenceOpen(next) && !/^\s*#{1,6}\s/.test(next)) continue;
+      }
+      compacted.push(cur);
+    }
+    const out = [];
+    let inTable = false;
+    for (let i = 0; i < compacted.length; i++) {
+      const cur = compacted[i];
+      if (i + 1 < compacted.length && hasPipe(cur) && isTableSeparatorLine(compacted[i + 1])) {
+        out.push(decodeHtmlEntitiesSafe(cur.replace(/｜/g, "|")));
+        out.push(normSep(compacted[i + 1]));
+        inTable = true;
+        i++;
+        continue;
+      }
+      if (inTable && hasPipe(cur) && !isTableSeparatorLine(cur) && !matchFenceOpen(cur) && !/^\s*#{1,6}\s/.test(cur)) {
+        out.push(decodeHtmlEntitiesSafe(cur.replace(/｜/g, "|")));
+        continue;
+      }
+      inTable = false;
+      if (/^\s*[|｜].*[|｜]\s*$/.test(cur)) {
+        const norm = cur.replace(/｜/g, "|");
+        out.push(isTableSeparatorLine(norm) ? normSep(norm) : decodeHtmlEntitiesSafe(norm));
+      } else {
+        out.push(cur);
+      }
+    }
+    return out;
   }
   function splitTableRow(line) {
     let s = (line || "").trim();
@@ -475,7 +538,7 @@
     if (/```|~~~/.test(rawText)) return null;
     if (!rawText.includes("	")) return null;
     const parsed = parseTsvMatrix(rawText);
-    if (parsed.length < 2) return null;
+    if (parsed.length < 2 || parsed[0].length < 2) return null;
     const tabRows = parsed.filter((r) => r.length >= 2).length;
     if (tabRows < Math.max(2, Math.floor(parsed.length * 0.7))) return null;
     return formatRowsAsGfmTable(parsed);
@@ -873,20 +936,7 @@ $$${cleaned}$$
     text = text.replace(/^([ \t]*)[*•] (?=\S)/gm, "$1- ");
     text = text.replace(/^(\t+)(?=(?:- |\d+\. ))/gm, (_, tabs) => "  ".repeat(tabs.length));
     text = text.replace(/\uE000WN_CODE_(\d+)\uE001/g, (_, i) => placeholders[Number(i)] || "");
-    const rawLines = text.split("\n");
-    const cleanedLines = [];
-    for (let i = 0; i < rawLines.length; i++) {
-      const cur = rawLines[i];
-      if (cur.trim() === "" && cleanedLines.length > 0 && cleanedLines[cleanedLines.length - 1].includes("|") && i + 1 < rawLines.length && isTableSeparatorLine(rawLines[i + 1])) {
-        continue;
-      }
-      if (/^\s*[|｜].*[|｜]\s*$/.test(cur)) {
-        const normalizedPipeLine = cur.replace(/｜/g, "|");
-        cleanedLines.push(isTableSeparatorLine(normalizedPipeLine) ? normalizedPipeLine : decodeHtmlEntitiesSafe(normalizedPipeLine));
-      } else {
-        cleanedLines.push(cur);
-      }
-    }
+    const cleanedLines = cleanGfmTableLines(text.split("\n"));
     return cleanedLines.join("\n").replace(/\n{3,}/g, "\n\n");
   }
   function normalizeAiMarkdown(raw, options = {}) {
@@ -908,8 +958,8 @@ $$${cleaned}$$
             }
           }
           const lines = trimmed.split("\n").map((l) => l.trim()).filter(Boolean);
-          if (lines.length >= 2 && lines[0].includes("|") && isTableSeparatorLine(lines[1]) && lines.every((l) => l.includes("|") || isTableSeparatorLine(l))) {
-            outParts.push({ type: "text", content: lines.join("\n") });
+          if (lines.length >= 2 && /[|｜]/.test(lines[0]) && isTableSeparatorLine(lines[1]) && lines.every((l) => /[|｜]/.test(l) || isTableSeparatorLine(l))) {
+            outParts.push({ type: "text", content: cleanGfmTableLines(lines).join("\n") });
             continue;
           }
         }
@@ -953,7 +1003,7 @@ ${part.content}`;
     if (/(?:^|\n)#{1,6} \S/.test(rawText)) return true;
     if (/(?:^|\n)```/.test(rawText)) return true;
     if (/\*\*[^*\n]+\*\*/.test(rawText)) return true;
-    if (/(?:^|\n)\|.+\|\n\|?\s*:?-{2,}/.test(rawText)) return true;
+    if (hasGfmTableBlock(rawText)) return true;
     return false;
   }
   function wrapInlineMarker(raw, open, close) {

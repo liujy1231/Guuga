@@ -9,9 +9,8 @@ import {
   cleanDomMarkdownOutput, convertTsvToGfmTable, isPlausibleEmbeddedTex,
 } from './parsers.js';
 import {
-  convertEmbeddedTsvToGfmTables,
-  matchFenceOpen,
-  isFenceClose,
+  convertEmbeddedTsvToGfmTables, hasGfmTableBlock,
+  matchFenceOpen, isFenceClose,
 } from '../shared/table-core.mjs';
 import {
   mathmlToLatex,
@@ -28,10 +27,13 @@ import {
   tryExtractLineNumberCodeTable,
 } from './editor/code-blocks.js';
 import {
-  notifyOversizedTable,
-  parseHtmlTablesToMarkdown, isHiddenDomElement, isLikelyLayoutTable,
-  convertHtmlTableElementToGfm,
+  notifyOversizedTable, parseHtmlTablesToMarkdown, convertHtmlTableElementToGfm,
 } from './editor/tables.js';
+import {
+  isUiChromeNode, isAriaTableElement, convertAriaTableElementToGfm,
+  renderChildrenWithOrphanTables, wrapOrphanTableHtml, wrapOrphanTableDomNodes,
+  isTableOnlyClipboardBody,
+} from './editor/table-extract.js';
 import { isAtomicBlock } from './editor/blocks.js';
 
 export function createClippingModule(deps) {
@@ -329,49 +331,34 @@ function extractMarkdownFromClipboardHtml(rawHtml, rawText = '') {
     try { baseUrl = new URL(srcM[1].trim()).href; } catch (_) {}
   }
 
-  const hasTableDom = /<(?:table|tr|td|th)\b/i.test(rawHtml);
+  const hasTableDom = /<(?:table|thead|tbody|tfoot|tr|td|th)\b|role\s*=\s*(?:"|')(?:table|grid|treegrid|rowgroup|row)(?:"|')/i.test(rawHtml);
   const hasMathDom = /(<math\b|<mjx-container\b|<annotation\b|class=(?:"|')[^"']*\b(?:katex|katex-html|mwe-math-element|MathJax|math-inline|math-display|math-block|ztext-math)\b|class=(?:"|')[^"']*\b(?:mord|mrel|mbin|vlist-t)\b|type=(?:"|')math\/tex|data-[a-z0-9-]+=(?:"|')\s*(?:\$\$|\$[^$]|\\\[|\\\()|data-[a-z0-9-]*(?:tex|math|formula)[a-z0-9-]*=|copy-text=(?:"|')\s*(?:\\\(|\\\[|\$))/i.test(rawHtml);
   const hasRichSemanticDom = /<(?:h[1-6]|ul|ol|li|strong|b|em|i|del|s|mark|blockquote|pre|code|hr|a)\b/i.test(rawHtml);
 
   const hasPlainText = typeof rawText === 'string' && rawText.trim().length > 0;
+  if (!hasTableDom && hasPlainText && rawText.includes('\t') && convertTsvToGfmTable(rawText)) return null;
   if (!hasTableDom && !hasMathDom && !hasRichSemanticDom && hasPlainText) return null;
   const hasStructuralMarkdown = typeof rawText === 'string' && (
-    /(?:^|\n)#{1,6} \S/.test(rawText) ||
-    /(?:^|\n)```/.test(rawText) ||
-    /\*\*[^*\n]+\*\*/.test(rawText) ||
-    /(?:^|\n)\|.+\|\n\|?\s*:?-{2,}/.test(rawText)
+    /(?:^|\n)#{1,6} \S/.test(rawText) || /(?:^|\n)```/.test(rawText) ||
+    /\*\*[^*\n]+\*\*/.test(rawText) || hasGfmTableBlock(rawText)
   );
-  if (looksLikeRawMarkdownSource(rawText) && (!(hasMathDom && hasRichSemanticDom) || hasStructuralMarkdown)) {
-    return null;
-  }
-
-  let html = rawHtml;
-  if (!/<table\b/i.test(html) && /<(?:tr|td|th)\b/i.test(html)) {
-    html = `<table><tbody>${html}</tbody></table>`;
-  }
+  if (looksLikeRawMarkdownSource(rawText) && (!(hasMathDom && hasRichSemanticDom) || hasStructuralMarkdown)) return null;
 
   try {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const doc = new DOMParser().parseFromString(wrapOrphanTableHtml(rawHtml), 'text/html');
     if (!doc?.body) return null;
+    wrapOrphanTableDomNodes(doc.body);
     wrapOrphanKatexBases(doc.body);
-
-    let isTableOnly = false;
-    if (hasTableDom) {
-      const probe = doc.body.cloneNode(true);
-      probe.querySelectorAll('table').forEach(t => t.remove());
-      isTableOnly = !probe.textContent.replace(/\u200B|\u00A0/g, '').trim() && !probe.querySelector('img, math, .katex, mjx-container, .MathJax');
-    }
-
-    if (hasTableDom && isTableOnly) {
+    if (hasTableDom && isTableOnlyClipboardBody(doc.body)) {
       const parsedTbl = parseHtmlTablesToMarkdown(rawHtml, baseUrl);
       if (parsedTbl?.oversized) return parsedTbl;
       if (parsedTbl?.gfm) return { md: parsedTbl.gfm, isTableOnly: true };
       return null;
     }
-
     const oversizedRef = {};
     const md = cleanDomMarkdownOutput(domNodeToMarkdown(doc.body, { baseUrl: baseUrl || location.href, oversizedRef }));
     if (oversizedRef.oversized) return oversizedRef.oversized;
+    if (md && !hasGfmTableBlock(md) && rawText.includes('\t') && convertTsvToGfmTable(rawText)) return null;
     if (md) return { md, isTableOnly: false };
   } catch (_) {}
   return null;
@@ -394,6 +381,8 @@ function domNodeToMarkdown(node, opts = {}) {
   if (node.hasAttribute('hidden')) return '';
   const inlineStyle = (node.getAttribute('style') || '').toLowerCase().replace(/\s+/g, '');
   if (/display:none|visibility:hidden/.test(inlineStyle)) return '';
+  const rawCls = typeof node.className === 'string' ? node.className : (node.getAttribute('class') || '');
+  if (/\b(?:sr-only|visually-hidden|visuallyhidden|screen-reader-text)\b/i.test(rawCls) || (node.getAttribute('role') || '').toLowerCase() === 'toolbar') return '';
   if (tag === 'SCRIPT' && !(node.getAttribute('type') || '').startsWith('math/tex')) return '';
   if (tag === 'SCRIPT' && node.previousElementSibling && (node.previousElementSibling.classList?.contains('MathJax') || node.previousElementSibling.classList?.contains('MathJax_Display'))) return '';
 
@@ -421,11 +410,16 @@ function domNodeToMarkdown(node, opts = {}) {
     }
     return isBlockFormula ? `\n$$${formula.tex}$$\n` : `$${formula.tex}$`;
   }
+  if (node.getAttribute('aria-hidden') === 'true' || isUiChromeNode(node)) return '';
   if ((node.classList.contains('katex-html') && node.parentElement?.querySelector?.('.katex-mathml, math, annotation')) ||
       node.classList.contains('MathJax_Preview') || tag === 'MJX-MATH' || tag === 'MJX-ASSISTIVE-MML') return '';
 
   const childOpts = { listDepth, inPre, baseUrl, oversizedRef };
-  const childrenMd = (customOpts = childOpts) => Array.from(node.childNodes).map(ch => domNodeToMarkdown(ch, customOpts)).join('');
+  const childrenMd = (customOpts = childOpts) => {
+    const res = renderChildrenWithOrphanTables(node, domNodeToMarkdown, customOpts, oversizedRef);
+    if (oversizedRef?.oversized && !opts.oversizedRef) notifyOversizedTable(oversizedRef.oversized.rows, oversizedRef.oversized.cols);
+    return res;
+  };
 
   if (tag === 'BR') return '\n';
   if (tag === 'DIV' && /line-?break/i.test(typeof node.className === 'string' ? node.className : '') && !node.textContent.trim() && !node.children.length) return '\n';
@@ -502,6 +496,11 @@ function domNodeToMarkdown(node, opts = {}) {
       else notifyOversizedTable(res.rows, res.cols);
       return '';
     }
+    return res?.gfm ? `\n${res.gfm}\n` : '';
+  }
+  if (isAriaTableElement(node)) {
+    const res = convertAriaTableElementToGfm(node, baseUrl);
+    if (res?.oversized) { if (oversizedRef) oversizedRef.oversized = res; else notifyOversizedTable(res.rows, res.cols); return ''; }
     return res?.gfm ? `\n${res.gfm}\n` : '';
   }
   if (tag === 'BLOCKQUOTE') {
@@ -637,7 +636,7 @@ function cloneSelectionWithComputedStyles(range) {
     [root, ...Array.from(root.querySelectorAll('*'))].forEach((el) => {
       if (!range.intersectsNode(el)) return;
       if (el.closest('.katex, mjx-container, .mwe-math-element, .MathJax, math, pre, code') || isMathContainerEl(el)) return;
-      if (['STRONG', 'B', 'EM', 'I', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BODY', 'HTML'].includes(el.tagName)) return;
+      if (['STRONG', 'B', 'EM', 'I', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BODY', 'HTML', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'TD'].includes(el.tagName)) return;
       try {
         const cs = getComputedStyle(el);
         const parentCs = el.parentElement ? getComputedStyle(el.parentElement) : null;
@@ -709,6 +708,7 @@ async function clipToActiveNote(msg = {}) {
       }
     }
 
+    wrapOrphanTableDomNodes(wrap);
     wrapOrphanKatexBases(wrap);
     const includedUrls = new Set();
     for (const im of Array.from(wrap.querySelectorAll('img'))) {
@@ -723,7 +723,11 @@ async function clipToActiveNote(msg = {}) {
       }
     }
 
-    let md = cleanDomMarkdownOutput(domNodeToMarkdown(wrap)) || (rawText || '').trim();
+    const oversizedRef = {};
+    const domMd = cleanDomMarkdownOutput(domNodeToMarkdown(wrap, { oversizedRef }));
+    if (oversizedRef.oversized) return oversizedRef.oversized;
+    let md = domMd ? normalizeClippedMarkdown(domMd, { fromDom: true }) : normalizeClippedMarkdown(rawText || '');
+    if (md && typeof md === 'object' && md.oversized) return md;
     if (msg.srcUrl && !includedUrls.has(msg.srcUrl)) {
       const imgData = await fetchImageAsCompressedDataUrl(msg.srcUrl);
       md = md ? `${md}\n\n![image](${imgData})` : `![image](${imgData})`;
@@ -745,19 +749,15 @@ async function clipToActiveNote(msg = {}) {
         }
       } else if (liveSel.text && liveSel.text.trim()) {
         st.lastSelectionSnapshot = null;
-        return liveSel.text.trim();
+        return normalizeClippedMarkdown(liveSel.text);
       }
     }
-
-    // 2. Context menu explicit targets (right-click)
     if (fromContextMenu) {
       if (msg.srcUrl) {
         const imgMd = `![image](${await fetchImageAsCompressedDataUrl(msg.srcUrl, st.lastImageTarget)})`;
-        return (msg.text && msg.text.trim()) ? `${msg.text.trim()}\n\n${imgMd}` : imgMd;
+        return (msg.text && msg.text.trim()) ? `${normalizeClippedMarkdown(msg.text)}\n\n${imgMd}` : imgMd;
       }
-      if (msg.text && msg.text.trim()) {
-        return msg.text.trim();
-      }
+      if (msg.text && msg.text.trim()) return normalizeClippedMarkdown(msg.text);
       if (st.lastFormulaTarget && document.contains(st.lastFormulaTarget)) {
         const f = extractFormulaTexFromElement(st.lastFormulaTarget);
         if (f && f.tex) return f.block ? `$$${f.tex}$$` : `$${f.tex}$`;
@@ -834,8 +834,9 @@ async function clipToActiveNote(msg = {}) {
     if (msg.frameHtml) {
       try {
         const frameBaseUrl = msg.frameUrl || location.href;
-        const doc = new DOMParser().parseFromString(msg.frameHtml, 'text/html');
+        const doc = new DOMParser().parseFromString(wrapOrphanTableHtml(msg.frameHtml), 'text/html');
         if (doc?.body) {
+          wrapOrphanTableDomNodes(doc.body);
           wrapOrphanKatexBases(doc.body);
           for (const im of Array.from(doc.body.querySelectorAll('img'))) {
             if (isWebNoteFormulaOrFallbackImg(im)) continue;
@@ -854,7 +855,8 @@ async function clipToActiveNote(msg = {}) {
         }
       } catch (_) {}
     }
-    md = md || (msg.frameText || '').trim();
+    md = md ? normalizeClippedMarkdown(md, { fromDom: true }) : normalizeClippedMarkdown(msg.frameText || '');
+    if (md && typeof md === 'object' && md.oversized) return md;
     if (msg.srcUrl && !includedUrls.has(msg.srcUrl)) {
       const imgData = await fetchImageAsCompressedDataUrl(msg.srcUrl);
       md = md ? `${md}\n\n![image](${imgData})` : `![image](${imgData})`;
@@ -900,11 +902,14 @@ async function clipToActiveNote(msg = {}) {
       clipMd = cbRes;
       fromClipboard = true;
     } else {
-      clipMd = await extractPageClipTarget();
+      const pageRes = await extractPageClipTarget();
+      if (pageRes && typeof pageRes === 'object' && pageRes.oversized) { notifyOversizedTable(pageRes.rows, pageRes.cols); return; }
+      clipMd = pageRes;
     }
   } else if (!clipMd) {
-    // Webpage focus, pointer hovering over webpage, or context menu: clip page selection/hover first, else clipboard
-    clipMd = await extractPageClipTarget();
+    const pageRes = await extractPageClipTarget();
+    if (pageRes && typeof pageRes === 'object' && pageRes.oversized) { notifyOversizedTable(pageRes.rows, pageRes.cols); return; }
+    clipMd = pageRes;
     if (!clipMd && !msg.tourSample) {
       const cbRes = msg.offscreenClipboard
         ? await resolveOffscreenPayload(msg.offscreenClipboard)
@@ -1055,25 +1060,18 @@ async function readRawClipboardPayload() {
   return { plain: '', html: '', imageFile: null };
 }
 
+function normalizeClippedMarkdown(raw, { fromDom = false } = {}) {
+  if (!raw || typeof raw !== 'string') return '';
+  if (!fromDom) { const tsv = convertTsvToGfmTable(raw); if (tsv?.oversized || typeof tsv === 'string') return tsv; }
+  const normalized = normalizeAiMarkdown(raw).trim();
+  const withEmbedded = convertEmbeddedTsvToGfmTables(normalized);
+  return (withEmbedded?.oversized || typeof withEmbedded === 'string') ? withEmbedded : normalized;
+}
 function resolveClipboardTextsToMarkdown(plainTxt, htmlTxt) {
   const extracted = extractMarkdownFromClipboardHtml(htmlTxt, plainTxt);
   if (extracted?.oversized) return extracted;
-  if (extracted?.md) {
-    const normalized = normalizeAiMarkdown(extracted.md).trim();
-    const withEmbedded = convertEmbeddedTsvToGfmTables(normalized);
-    if (withEmbedded?.oversized) return withEmbedded;
-    return typeof withEmbedded === 'string' ? withEmbedded : normalized;
-  }
-  if (plainTxt && plainTxt.trim()) {
-    const tsv = convertTsvToGfmTable(plainTxt);
-    if (tsv?.oversized) return tsv;
-    if (typeof tsv === 'string') return tsv;
-    const normalized = normalizeAiMarkdown(plainTxt).trim();
-    const withEmbedded = convertEmbeddedTsvToGfmTables(normalized);
-    if (withEmbedded?.oversized) return withEmbedded;
-    return typeof withEmbedded === 'string' ? withEmbedded : normalized;
-  }
-  return '';
+  if (extracted?.md) return normalizeClippedMarkdown(extracted.md, { fromDom: true });
+  return plainTxt && plainTxt.trim() ? normalizeClippedMarkdown(plainTxt) : '';
 }
 
 async function readClipboardForNote() {

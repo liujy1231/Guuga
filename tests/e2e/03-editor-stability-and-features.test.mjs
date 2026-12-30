@@ -511,6 +511,721 @@ test('Editor stability (inline, IME, undo/redo) and new features (codeblock, nes
     await page.close();
   });
 
+  await t.test('BUG-033: real Ctrl+A + Ctrl+C copies to OS clipboard across atomic-only, leading-atomic, and host-blocked pages', async () => {
+    const F = String.fromCharCode(96).repeat(3);
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const cases = [
+      {
+        name: 'table-only-from-nb',
+        md: '| 方式 | 风险 |\n| :--- | :--- |\n| 众筹 | 交付压力 |',
+        expected: '| 方式 | 风险 |\n| :--- | :--- |\n| 众筹 | 交付压力 |',
+        focusNb: true,
+        pressACount: 1,
+      },
+      {
+        name: 'table-only-from-cell-3xA',
+        md: '| 方式 | 风险 |\n| :--- | :--- |\n| 众筹 | 交付压力 |',
+        expected: '| 方式 | 风险 |\n| :--- | :--- |\n| 众筹 | 交付压力 |',
+        pressACount: 3,
+      },
+      {
+        name: 'leading-table-with-trailing-prose',
+        md: '| A | B |\n| :--- | :--- |\n| 1 | 2 |\n后续说明',
+        expected: '| A | B |\n| :--- | :--- |\n| 1 | 2 |\n后续说明',
+        focusNb: true,
+      },
+      {
+        name: 'codeblock-only',
+        md: `${F}js\nconst a = 1;\n${F}`,
+        expected: `${F}js\nconst a = 1;\n${F}`,
+        focusNb: true,
+      },
+      {
+        name: 'image-only',
+        md: `![image](${tinyPng})`,
+        expected: `![image](${tinyPng})`,
+        focusNb: true,
+      },
+      {
+        name: 'host-blocks-copy-event',
+        md: '第一行文本\n第二行文本',
+        expected: '第一行文本\n第二行文本',
+        hostBlocksCopy: true,
+      },
+      {
+        name: 'host-blocks-keydown-ctrl-c',
+        md: '宿主拦截按键测试\n第二行',
+        expected: '宿主拦截按键测试\n第二行',
+        hostBlocksKeydown: true,
+      },
+    ];
+
+    const page = await ext.context.newPage();
+    for (const c of cases) {
+      await page.goto(`${srv.baseUrl}/normal.html`);
+      await waitForWebNote(page);
+      await openFreshNote(page);
+      await page.evaluate(async ({ md, hostBlocksCopy, hostBlocksKeydown, focusNb }) => {
+        await navigator.clipboard.writeText('SENTINEL_OLD');
+        if (hostBlocksCopy) {
+          document.addEventListener('copy', (e) => { e.preventDefault(); e.stopImmediatePropagation(); }, true);
+        }
+        if (hostBlocksKeydown) {
+          window.addEventListener('keydown', (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+          }, true);
+        }
+        const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+        const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+        nb.focus();
+        const dt = new DataTransfer();
+        dt.setData('text/plain', md);
+        nb.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+        if (focusNb) {
+          const tail = nb.lastElementChild;
+          if (tail && tail.getAttribute('data-block') === 'p') {
+            const r = document.createRange();
+            r.selectNodeContents(tail);
+            r.collapse(true);
+            const sel = sh.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(r);
+          }
+          nb.focus();
+        }
+      }, { md: c.md, hostBlocksCopy: !!c.hostBlocksCopy, hostBlocksKeydown: !!c.hostBlocksKeydown, focusNb: !!c.focusNb });
+      await page.waitForTimeout(150);
+
+      for (let i = 0; i < (c.pressACount || 1); i++) {
+        await page.keyboard.press('Control+a');
+        await page.waitForTimeout(60);
+      }
+      await page.keyboard.press('Control+c');
+      await page.waitForTimeout(180);
+
+      const clip = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n');
+      assert.equal(clip, c.expected, `[${c.name}] Ctrl+A + Ctrl+C clipboard mismatch`);
+
+      if (c.name === 'table-only-from-nb') {
+        await page.keyboard.press('Backspace');
+        await page.waitForTimeout(120);
+        const cleared = await page.evaluate(() => {
+          const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+          const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+          return { hasTbl: !!nb.querySelector('.wn-table-block'), text: nb.textContent.replace(/\u200B/g, '').trim() };
+        });
+        assert.deepEqual(cleared, { hasTbl: false, text: '' }, 'Ctrl+A + Backspace must clear table-only note');
+      }
+    }
+    await page.close();
+  });
+
+  await t.test('All-format-types matrix: real Ctrl+A + Right-click Copy and Ctrl+A + Ctrl+C preserve note & copy Markdown', async () => {
+    const F = String.fromCharCode(96).repeat(3);
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const pasteIntoActiveNote = async (page, md, { focusNb = true, hostBlocksCopy = false, hostBlocksKeydown = false } = {}) => {
+      return await page.evaluate(async ({ md, focusNb, hostBlocksCopy, hostBlocksKeydown }) => {
+        if (hostBlocksCopy) {
+          document.addEventListener('copy', (e) => { e.preventDefault(); e.stopImmediatePropagation(); }, true);
+        }
+        if (hostBlocksKeydown) {
+          window.addEventListener('keydown', (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+          }, true);
+        }
+        const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+        const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+        nb.focus();
+        const dt = new DataTransfer();
+        dt.setData('text/plain', md);
+        nb.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+        await new Promise((r) => setTimeout(r, 120));
+        if (focusNb) {
+          const tail = nb.lastElementChild;
+          if (tail && tail.getAttribute('data-block') === 'p') {
+            const r = document.createRange();
+            r.selectNodeContents(tail);
+            r.collapse(true);
+            const sel = sh.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(r);
+          }
+          nb.focus();
+        }
+        return { childCount: nb.children.length, hasTbl: !!nb.querySelector('.wn-table-block') };
+      }, { md, focusNb, hostBlocksCopy, hostBlocksKeydown });
+    };
+
+    const readClipboardViaTextarea = async (page) => {
+      return await page.evaluate(async () => {
+        let ta = document.getElementById('wn-e2e-paste-probe');
+        if (!ta) {
+          ta = document.createElement('textarea');
+          ta.id = 'wn-e2e-paste-probe';
+          ta.style.cssText = 'position:fixed;top:0;left:0;width:40px;height:40px;opacity:0.01;z-index:1;';
+          document.body.appendChild(ta);
+        }
+        ta.value = '';
+        ta.focus();
+        return true;
+      }).then(async () => {
+        await page.keyboard.press('Control+v');
+        await page.waitForTimeout(80);
+        const val = await page.evaluate(() => {
+          const ta = document.getElementById('wn-e2e-paste-probe');
+          return ta ? ta.value : '';
+        });
+        return val.replace(/\r\n/g, '\n');
+      });
+    };
+
+    const rightClickAndCopy = async (page, targetSelector, label) => {
+      const before = await page.evaluate((sel) => {
+        const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+        const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+        const el = sel ? nb.querySelector(sel) : nb;
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return null;
+        const s = sh.getSelection();
+        return {
+          x: r.left + Math.min(24, r.width / 2),
+          y: r.top + Math.min(12, r.height / 2),
+          rangeCount: s.rangeCount,
+          isCollapsed: s.isCollapsed,
+          strLen: s.toString().length,
+        };
+      }, targetSelector);
+      assert.ok(before, `[${label}] right-click target ${targetSelector || '.nb'} must have non-zero rect`);
+
+      await page.mouse.click(before.x, before.y, { button: 'right' });
+      await page.waitForTimeout(80);
+
+      const menuState = await page.evaluate(() => {
+        const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+        const copyBtn = sh.querySelector('#wn-ctx-menu [data-cmd="edit-copy"]');
+        const rect = copyBtn ? copyBtn.getBoundingClientRect() : null;
+        const s = sh.getSelection();
+        return {
+          copyExists: !!copyBtn,
+          copyDisabled: copyBtn ? !!copyBtn.disabled : true,
+          rangeCount: s.rangeCount,
+          isCollapsed: s.isCollapsed,
+          strLen: s.toString().length,
+          x: rect ? rect.left + rect.width / 2 : 0,
+          y: rect ? rect.top + rect.height / 2 : 0,
+        };
+      });
+      if (!before.isCollapsed) {
+        assert.equal(menuState.isCollapsed, false, `[${label}] right-click must NOT collapse active selection`);
+        assert.ok(menuState.rangeCount > 0, `[${label}] right-click must keep selection range`);
+      }
+      assert.equal(menuState.copyExists, true, `[${label}] context menu Copy button must exist`);
+      assert.equal(menuState.copyDisabled, false, `[${label}] context menu Copy button must not be disabled`);
+
+      await page.mouse.click(menuState.x, menuState.y);
+      await page.waitForTimeout(180);
+      return await readClipboardViaTextarea(page);
+    };
+
+    const formatCases = [
+      {
+        name: '1-plain-text',
+        md: '纯文字第一行\n纯文字第二行',
+        targets: ['.wn-line'],
+        check: (clip) => clip.includes('纯文字第一行') && clip.includes('纯文字第二行'),
+      },
+      {
+        name: '2-rich-blocks-and-inline-tokens',
+        md: '# 标题一\n> 引用段落\n- 无序项\n1. 有序项\n- [ ] 待办未完成\n- [x] 待办已完成\n**加粗** *斜体* ~~删除~~ `代码` $x^2$ [链接](https://example.com)\n$$E = mc^2$$\n---',
+        targets: ['.wn-line'],
+        check: (clip) => clip.includes('# 标题一') && clip.includes('> 引用段落') && clip.includes('- 无序项')
+          && clip.includes('1. 有序项') && clip.includes('[ ] 待办未完成') && clip.includes('[x] 待办已完成')
+          && clip.includes('**加粗**') && clip.includes('`代码`') && clip.includes('$x^2$')
+          && clip.includes('[链接](https://example.com)') && clip.includes('E = mc^2') && clip.includes('---'),
+      },
+      {
+        name: '3-table-only',
+        md: '| 方式 | 风险 |\n| :--- | :--- |\n| 众筹 | 交付压力 |',
+        targets: ['.wn-tbl td'],
+        check: (clip) => clip.includes('| 方式 | 风险 |') && clip.includes('交付压力'),
+        verifyTableCellMultiA: true,
+      },
+      {
+        name: '4-text-plus-table',
+        md: '前言说明\n| 指标 | 数值 |\n| :--- | :--- |\n| 准确率 | 95% |',
+        targets: ['.wn-line[data-block="p"]', '.wn-tbl td'],
+        check: (clip) => clip.includes('前言说明') && clip.includes('| 指标 | 数值 |') && clip.includes('95%'),
+      },
+      {
+        name: '5-table-plus-text',
+        md: '| A | B |\n| :--- | :--- |\n| 1 | 2 |\n后续说明文本',
+        targets: ['.wn-tbl td'],
+        check: (clip) => clip.includes('| A | B |') && clip.includes('| 1 | 2 |') && clip.includes('后续说明文本'),
+        checkVisualHighlight: true,
+      },
+      {
+        name: '6-text-plus-table-plus-text',
+        md: '开头文字\n| 维度 | 描述 |\n| :--- | :--- |\n| 风险 | 延期 |\n结尾文字',
+        targets: ['.wn-tbl td'],
+        check: (clip) => clip.includes('开头文字') && clip.includes('| 维度 | 描述 |') && clip.includes('延期') && clip.includes('结尾文字'),
+      },
+      {
+        name: '7a-codeblock-only',
+        md: `${F}js\nconst onlyCode = 7;\n${F}`,
+        targets: ['.wn-code-input'],
+        check: (clip) => clip.includes(`${F}js`) && clip.includes('const onlyCode = 7;'),
+      },
+      {
+        name: '7b-text-plus-codeblock-plus-text',
+        md: `说明文字\n${F}js\nconst v = 42;\n${F}\n末尾文字`,
+        targets: ['.wn-code-input'],
+        check: (clip) => clip.includes('说明文字') && clip.includes(`${F}js`) && clip.includes('const v = 42;') && clip.includes('末尾文字'),
+      },
+      {
+        name: '8a-image-only',
+        md: `![image](${tinyPng})`,
+        targets: ['.wn-img-frame'],
+        check: (clip) => clip.includes(`![image](${tinyPng})`),
+      },
+      {
+        name: '8b-text-plus-image-plus-caption-plus-text',
+        md: `图片前\n![image](${tinyPng})\n<small>图注说明</small>\n图片后`,
+        targets: ['.wn-img-frame'],
+        check: (clip) => clip.includes('图片前') && clip.includes('![image](') && clip.includes('图注说明') && clip.includes('图片后'),
+      },
+      {
+        name: '9-all-formats-kitchen-sink',
+        md: `# 综合测试\n- 列表项\n> 引用\n| A | B |\n| :--- | :--- |\n| 1 | 2 |\n${F}py\nprint(1)\n${F}\n$$a+b=c$$\n![image](${tinyPng})\n结束`,
+        targets: ['.wn-tbl td'],
+        check: (clip) => clip.includes('# 综合测试') && clip.includes('| A | B |') && clip.includes('print(1)') && clip.includes('a+b=c') && clip.includes('结束'),
+        verifyCutAndUndo: true,
+      },
+      {
+        name: '10-host-blocks-copy-and-keydown-on-mixed',
+        md: '宿主拦截前文\n| K | V |\n| :--- | :--- |\n| 1 | 2 |\n宿主拦截后文',
+        targets: [],
+        hostBlocksCopy: true,
+        hostBlocksKeydown: true,
+        check: (clip) => clip.includes('宿主拦截前文') && clip.includes('| K | V |') && clip.includes('宿主拦截后文'),
+      },
+    ];
+
+    const page = await ext.context.newPage();
+    for (const c of formatCases) {
+      await page.goto(`${srv.baseUrl}/normal.html`);
+      await waitForWebNote(page);
+      await openFreshNote(page);
+      await page.evaluate(() => navigator.clipboard.writeText('SENTINEL_FORMAT_MATRIX'));
+
+      const initialSnapshot = await pasteIntoActiveNote(page, c.md, {
+        focusNb: true,
+        hostBlocksCopy: !!c.hostBlocksCopy,
+        hostBlocksKeydown: !!c.hostBlocksKeydown,
+      });
+
+      // A) Real Ctrl+A + Ctrl+C shortcut
+      await page.keyboard.press('Control+a');
+      await page.waitForTimeout(80);
+      if (c.checkVisualHighlight) {
+        const vis = await page.evaluate(() => {
+          const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+          const sel = sh.getSelection();
+          return { rangeCount: sel.rangeCount, isCollapsed: sel.isCollapsed, strLen: sel.toString().length };
+        });
+        assert.equal(vis.isCollapsed, false, `[${c.name}] Ctrl+A must visually highlight trailing editable text`);
+        assert.ok(vis.strLen > 0, `[${c.name}] Ctrl+A visual selection text must be non-empty`);
+      }
+      await page.keyboard.press('Control+c');
+      await page.waitForTimeout(180);
+      const shortcutClip = await readClipboardViaTextarea(page);
+      const afterShortcut = await page.evaluate(() => {
+        const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+        const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+        return { childCount: nb.children.length, hasTbl: !!nb.querySelector('.wn-table-block') };
+      });
+      assert.equal(afterShortcut.childCount, initialSnapshot.childCount, `[${c.name}] Ctrl+C must not clear note lines`);
+      assert.equal(afterShortcut.hasTbl, initialSnapshot.hasTbl, `[${c.name}] Ctrl+C must preserve table block`);
+      assert.equal(c.check(shortcutClip), true, `[${c.name}] Ctrl+C clipboard mismatch: ${shortcutClip}`);
+
+      // B) Real mouse right-click on each target + real mouse click on #wn-ctx-menu [data-cmd="edit-copy"]
+      for (const targetSel of c.targets) {
+        await page.evaluate(async () => {
+          await navigator.clipboard.writeText('SENTINEL_CTX_COPY');
+          const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+          sh.querySelector('[data-e2e-active-note="true"] .nb')?.focus();
+        });
+        await page.keyboard.press('Control+a');
+        await page.waitForTimeout(80);
+        const ctxClip = await rightClickAndCopy(page, targetSel, `${c.name}:${targetSel}`);
+        const afterCtx = await page.evaluate(() => {
+          const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+          const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+          return { childCount: nb.children.length, hasTbl: !!nb.querySelector('.wn-table-block') };
+        });
+        assert.equal(afterCtx.childCount, initialSnapshot.childCount, `[${c.name}:${targetSel}] right-click Copy must not clear note lines`);
+        assert.equal(afterCtx.hasTbl, initialSnapshot.hasTbl, `[${c.name}:${targetSel}] right-click Copy must preserve table block`);
+        assert.equal(c.check(ctxClip), true, `[${c.name}:${targetSel}] right-click Copy clipboard mismatch: ${ctxClip}`);
+      }
+
+      // C) Table-only cell 2x Ctrl+A + Ctrl+C race test (must copy full table, never "") and 3x Ctrl+A + Ctrl+C
+      if (c.verifyTableCellMultiA) {
+        await page.evaluate(async () => {
+          await navigator.clipboard.writeText('SENTINEL_2XA');
+          const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+          const cell = sh.querySelector('[data-e2e-active-note="true"] .wn-tbl td');
+          const r = document.createRange();
+          r.selectNodeContents(cell);
+          r.collapse(false);
+          const sel = sh.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(r);
+          sh.querySelector('[data-e2e-active-note="true"] .nb')?.focus();
+        });
+        await page.keyboard.press('Control+a');
+        await page.waitForTimeout(60);
+        await page.keyboard.press('Control+a');
+        await page.waitForTimeout(60);
+        await page.keyboard.press('Control+c');
+        await page.waitForTimeout(200);
+        const clip2xA = await readClipboardViaTextarea(page);
+        assert.equal(c.check(clip2xA), true, `[${c.name}] cell 2x Ctrl+A + Ctrl+C must copy full table (never empty): ${JSON.stringify(clip2xA)}`);
+
+        await page.evaluate(() => navigator.clipboard.writeText('SENTINEL_3XA'));
+        await page.keyboard.press('Control+a');
+        await page.waitForTimeout(60);
+        await page.keyboard.press('Control+c');
+        await page.waitForTimeout(200);
+        const clip3xA = await readClipboardViaTextarea(page);
+        assert.equal(c.check(clip3xA), true, `[${c.name}] cell 3x Ctrl+A + Ctrl+C must copy full table: ${JSON.stringify(clip3xA)}`);
+      }
+
+      // D) Kitchen-sink Ctrl+A + Ctrl+X copies & clears, Ctrl+Z restores
+      if (c.verifyCutAndUndo) {
+        await page.evaluate(async () => {
+          await navigator.clipboard.writeText('SENTINEL_CUT');
+          const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+          sh.querySelector('[data-e2e-active-note="true"] .nb')?.focus();
+        });
+        await page.keyboard.press('Control+a');
+        await page.waitForTimeout(80);
+        await page.keyboard.press('Control+x');
+        await page.waitForTimeout(200);
+        const afterCut = await page.evaluate(() => {
+          const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+          const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+          return { text: nb.textContent.replace(/\u200B/g, '').trim(), hasTbl: !!nb.querySelector('.wn-table-block') };
+        });
+        assert.deepEqual(afterCut, { text: '', hasTbl: false }, `[${c.name}] Ctrl+A + Ctrl+X must clear note`);
+        const cutClip = await readClipboardViaTextarea(page);
+        assert.equal(c.check(cutClip), true, `[${c.name}] Ctrl+A + Ctrl+X clipboard mismatch: ${cutClip}`);
+
+        await page.evaluate(() => {
+          const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+          sh.querySelector('[data-e2e-active-note="true"] .nb')?.focus();
+        });
+        await page.keyboard.press('Control+z');
+        await page.waitForTimeout(150);
+        const afterUndo = await page.evaluate(() => {
+          const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+          const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+          return { hasTbl: !!nb.querySelector('.wn-table-block'), text: nb.textContent.replace(/\u200B/g, '') };
+        });
+        assert.equal(afterUndo.hasTbl, true, `[${c.name}] Ctrl+Z after Ctrl+X must restore table`);
+        assert.equal(afterUndo.text.includes('综合测试'), true, `[${c.name}] Ctrl+Z after Ctrl+X must restore heading text`);
+      }
+    }
+
+    // E) Empty-clipboard Ctrl+A + Paste must NOT wipe mixed text + table note
+    await page.goto(`${srv.baseUrl}/normal.html`);
+    await waitForWebNote(page);
+    await openFreshNote(page);
+    const preserved = await page.evaluate(async () => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+      nb.focus();
+      const dt = new DataTransfer();
+      dt.setData('text/plain', '保留文本\n| A | B |\n| :--- | :--- |\n| 1 | 2 |');
+      nb.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+      await new Promise((r) => setTimeout(r, 120));
+      nb.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
+      const emptyDt = new DataTransfer();
+      nb.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: emptyDt }));
+      await new Promise((r) => setTimeout(r, 80));
+      return { hasTbl: !!nb.querySelector('.wn-table-block'), text: nb.textContent.replace(/\u200B/g, '') };
+    });
+    assert.equal(preserved.hasTbl, true, 'empty paste after Ctrl+A must not wipe table');
+    assert.equal(preserved.text.includes('保留文本'), true, 'empty paste after Ctrl+A must not wipe text');
+    await page.close();
+  });
+
+  await t.test('BUG-034: shortcut × format permutation safety (inline guards, code/hr arrows, cross-block paste, codeblock ctx menu, IME & undo)', async () => {
+    const F = String.fromCharCode(96).repeat(3);
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const page = await ext.context.newPage();
+
+    const resetWithMd = async (md) => {
+      await page.goto(`${srv.baseUrl}/normal.html`);
+      await waitForWebNote(page);
+      await openFreshNote(page);
+      await page.evaluate(async (text) => {
+        const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+        const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+        nb.focus();
+        const dt = new DataTransfer();
+        dt.setData('text/plain', text);
+        nb.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+        await new Promise((r) => setTimeout(r, 120));
+      }, md);
+    };
+
+    // 1) Mixed text + table + text + Ctrl+A + Ctrl+B / Ctrl+I / Ctrl+1 must NOT corrupt or drop table
+    await resetWithMd('前文\n| A | B |\n| :--- | :--- |\n| 1 | 2 |\n后文');
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Control+b');
+    await page.keyboard.press('Control+i');
+    await page.keyboard.press('Control+1');
+    await page.waitForTimeout(100);
+    const afterFmt = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+      return {
+        hasTbl: !!nb.querySelector('.wn-table-block'),
+        tblBlockAttr: nb.querySelector('.wn-table-block')?.getAttribute('data-block'),
+        txt: nb.textContent.replace(/\u200B/g, ''),
+      };
+    });
+    assert.equal(afterFmt.hasTbl, true, 'Ctrl+A + Ctrl+B/I/1 on mixed note must preserve table');
+    assert.equal(afterFmt.tblBlockAttr, 'table', 'table data-block must stay table');
+    assert.ok(afterFmt.txt.includes('前文') && afterFmt.txt.includes('后文'), 'surrounding text must stay intact');
+
+    // 2) Mixed **bold** + table + `code` + Ctrl+A + Ctrl+\ unwraps inline tokens while keeping table intact
+    await resetWithMd('**加粗** 文本\n| K | V |\n| :--- | :--- |\n| 1 | 2 |\n`代码` 结尾');
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Control+\\');
+    await page.waitForTimeout(120);
+    const afterClearFmt = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+      const nonTblToks = Array.from(nb.querySelectorAll('.wn-line:not(.wn-table-block) .wn-lp-token')).length;
+      return { hasTbl: !!nb.querySelector('.wn-table-block'), nonTblToks, txt: nb.textContent.replace(/\u200B/g, '') };
+    });
+    assert.equal(afterClearFmt.hasTbl, true, 'Ctrl+\\ must keep table intact');
+    assert.equal(afterClearFmt.nonTblToks, 0, 'Ctrl+\\ must unwrap inline tokens on non-atomic lines');
+    assert.ok(afterClearFmt.txt.includes('加粗') && afterClearFmt.txt.includes('代码'), 'unwrapped text must remain');
+
+    // 3) ArrowDown from paragraph into Code Block focuses .wn-code-input cleanly
+    await resetWithMd(`顶部段落\n${F}js\nconst a = 1;\n${F}\n底部段落`);
+    await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const p0 = sh.querySelector('[data-e2e-active-note="true"] .nb .wn-line[data-block="p"]');
+      const r = document.createRange(); r.selectNodeContents(p0); r.collapse(true);
+      const sel = sh.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      sh.querySelector('[data-e2e-active-note="true"] .nb').focus();
+    });
+    await page.keyboard.press('ArrowDown');
+    await page.waitForTimeout(80);
+    const codeFocused = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      return sh.activeElement?.classList?.contains('wn-code-input') || false;
+    });
+    assert.equal(codeFocused, true, 'ArrowDown into codeblock must focus .wn-code-input');
+
+    // 4) ArrowDown onto HR moves past HR cleanly; ArrowUp -> Backspace deletes HR without freezing
+    await resetWithMd('上方段落\n---\n下方段落');
+    await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const p0 = sh.querySelector('[data-e2e-active-note="true"] .nb .wn-line[data-block="p"]');
+      const r = document.createRange(); r.selectNodeContents(p0); r.collapse(true);
+      const sel = sh.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      sh.querySelector('[data-e2e-active-note="true"] .nb').focus();
+    });
+    await page.keyboard.press('ArrowDown'); // selects HR
+    await page.keyboard.press('ArrowDown'); // exits to paragraph below
+    await page.waitForTimeout(60);
+    const pastHr = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const s = sh.getSelection();
+      const el = s.anchorNode?.nodeType === 1 ? s.anchorNode : s.anchorNode?.parentElement;
+      return el?.closest?.('.wn-line')?.textContent?.trim() || '';
+    });
+    assert.equal(pastHr, '下方段落', 'ArrowDown past selected HR must land on paragraph below');
+    await page.keyboard.press('ArrowUp'); // selects HR
+    await page.keyboard.press('Backspace'); // deletes HR
+    await page.waitForTimeout(80);
+    const afterDelHr = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      return { hasHr: !!sh.querySelector('[data-e2e-active-note="true"] .nb [data-block="hr"]'), activeTag: sh.activeElement?.tagName };
+    });
+    assert.equal(afterDelHr.hasHr, false, 'Backspace on selected HR must remove it');
+
+    // 5) Cross-block partial selection + single-line Ctrl+V paste replaces cleanly & Ctrl+Z restores table
+    await resetWithMd('开始文本\n| X | Y |\n| :--- | :--- |\n| 1 | 2 |\n结束文本');
+    await page.evaluate(async () => {
+      await navigator.clipboard.writeText('单行替换');
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+      const lines = Array.from(nb.children);
+      const r = document.createRange();
+      r.setStart(lines[0], 0);
+      r.setEnd(lines[2], lines[2].childNodes.length);
+      const sel = sh.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      nb.focus();
+    });
+    await page.keyboard.press('Control+v');
+    await page.waitForTimeout(150);
+    const afterCrossPaste = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+      return { hasTbl: !!nb.querySelector('.wn-table-block'), txt: nb.textContent.replace(/\u200B/g, '') };
+    });
+    assert.equal(afterCrossPaste.hasTbl, false, 'cross-block single-line paste must replace spanned table');
+    assert.ok(afterCrossPaste.txt.includes('单行替换'), 'pasted text must appear');
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(120);
+    const afterPasteUndo = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      return !!sh.querySelector('[data-e2e-active-note="true"] .nb .wn-table-block');
+    });
+    assert.equal(afterPasteUndo, true, 'Ctrl+Z after cross-block paste must restore table');
+
+    // 6) Code Block <textarea> right-click menu Copy / Cut / Paste
+    await resetWithMd(`${F}js\nconst hello = 123;\n${F}`);
+    const taRect = await page.evaluate(async () => {
+      await navigator.clipboard.writeText('OLD_TA_CLIP');
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const ta = sh.querySelector('[data-e2e-active-note="true"] .wn-code-input');
+      ta.focus();
+      ta.setSelectionRange(6, 11); // 'hello'
+      const r = ta.getBoundingClientRect();
+      return { x: r.left + 20, y: r.top + 10 };
+    });
+    await page.mouse.click(taRect.x, taRect.y, { button: 'right' });
+    await page.waitForTimeout(80);
+    const taMenu = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const copyBtn = sh.querySelector('#wn-ctx-menu [data-cmd="edit-copy"]');
+      const cutBtn = sh.querySelector('#wn-ctx-menu [data-cmd="edit-cut"]');
+      const cr = copyBtn?.getBoundingClientRect();
+      return { copyOk: !!(copyBtn && !copyBtn.disabled), cutOk: !!(cutBtn && !cutBtn.disabled), x: cr ? cr.left + cr.width / 2 : 0, y: cr ? cr.top + cr.height / 2 : 0 };
+    });
+    assert.equal(taMenu.copyOk, true, 'codeblock textarea right-click Copy must be enabled');
+    assert.equal(taMenu.cutOk, true, 'codeblock textarea right-click Cut must be enabled');
+    await page.mouse.click(taMenu.x, taMenu.y);
+    await page.waitForTimeout(150);
+    const taCopied = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n');
+    assert.equal(taCopied, 'hello', 'codeblock textarea right-click Copy must copy selected substring');
+
+    // Paste back into codeblock via right-click menu
+    await page.evaluate(async () => {
+      await navigator.clipboard.writeText('WORLD');
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const ta = sh.querySelector('[data-e2e-active-note="true"] .wn-code-input');
+      ta.focus();
+      ta.setSelectionRange(6, 11);
+    });
+    await page.mouse.click(taRect.x, taRect.y, { button: 'right' });
+    await page.waitForTimeout(80);
+    const pasteBtnBox = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const btn = sh.querySelector('#wn-ctx-menu [data-cmd="edit-paste"]');
+      const r = btn?.getBoundingClientRect();
+      return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+    });
+    assert.ok(pasteBtnBox, 'context menu Paste button must exist');
+    await page.mouse.click(pasteBtnBox.x, pasteBtnBox.y);
+    await page.waitForTimeout(180);
+    const taAfterPaste = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+      return { code: nb.querySelector('.wn-code-input')?.value || '', outsideHasWorld: Array.from(nb.querySelectorAll('.wn-line[data-block="p"]')).some((p) => p.textContent.includes('WORLD')) };
+    });
+    assert.equal(taAfterPaste.code.includes('WORLD'), true, 'context menu Paste inside codeblock must paste into textarea');
+    assert.equal(taAfterPaste.outsideHasWorld, false, 'context menu Paste inside codeblock must not leak outside into .nb');
+
+    // 7) Ctrl+A + Ctrl+Z + Backspace must NOT wipe restored note (allSel cleared by undo)
+    await resetWithMd('第一版内容\n| A | B |\n| :--- | :--- |\n| 1 | 2 |');
+    await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+      const p = nb.querySelector('.wn-line[data-block="p"]');
+      const r = document.createRange(); r.selectNodeContents(p); r.collapse(false);
+      const sel = sh.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      nb.focus();
+    });
+    await page.keyboard.type('X');
+    await page.waitForTimeout(80);
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(100);
+    await page.keyboard.press('Backspace');
+    await page.waitForTimeout(100);
+    const afterUndoBs = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+      return { hasTbl: !!nb.querySelector('.wn-table-block'), txt: nb.textContent.replace(/\u200B/g, '') };
+    });
+    assert.equal(afterUndoBs.hasTbl, true, 'Backspace after Ctrl+A + Ctrl+Z must NOT wipe entire note');
+
+    // 8) Ctrl+A + IME compositionstart on mixed text + table clears/replaces table
+    await resetWithMd('待替换文本\n| A | B |\n| :--- | :--- |\n| 1 | 2 |');
+    await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+      const p0 = nb.querySelector('.wn-line[data-block="p"]');
+      const r = document.createRange(); r.selectNodeContents(p0); r.collapse(true);
+      const sel = sh.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      nb.focus();
+    });
+    await page.keyboard.press('Control+a');
+    await page.waitForTimeout(60);
+    await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const nb = sh.querySelector('[data-e2e-active-note="true"] .nb');
+      nb.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, cancelable: true, data: '新' }));
+      nb.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, cancelable: true, data: '新' }));
+    });
+    await page.waitForTimeout(80);
+    const afterImeAll = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      return !!sh.querySelector('[data-e2e-active-note="true"] .nb .wn-table-block');
+    });
+    assert.equal(afterImeAll, false, 'compositionstart during active allSel must clear/replace previous table');
+
+    // 9) Selected image Alt+ArrowUp / Alt+ArrowDown vertical reorder
+    await resetWithMd(`段落甲\n![image](${tinyPng})\n段落乙`);
+    const imgBox = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      const fr = sh.querySelector('[data-e2e-active-note="true"] .wn-img-frame');
+      const r = fr.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await page.mouse.click(imgBox.x, imgBox.y);
+    await page.waitForTimeout(60);
+    await page.keyboard.press('Alt+ArrowUp');
+    await page.waitForTimeout(80);
+    const firstAfterUp = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      return sh.querySelector('[data-e2e-active-note="true"] .nb').firstElementChild?.getAttribute('data-block');
+    });
+    assert.equal(firstAfterUp, 'image', 'Alt+ArrowUp on selected image must move it above first paragraph');
+    await page.keyboard.press('Alt+ArrowDown');
+    await page.waitForTimeout(80);
+    const secondAfterDown = await page.evaluate(() => {
+      const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+      return sh.querySelector('[data-e2e-active-note="true"] .nb').children[1]?.getAttribute('data-block');
+    });
+    assert.equal(secondAfterDown, 'image', 'Alt+ArrowDown on selected image must move it back below first paragraph');
+
+    await page.close();
+  });
+
   await t.test('Mid-line multi-line paste preserves tail text, caret, and host DOM (BUG-029)', async () => {
     const page = await ext.context.newPage();
     const pageErrors = [];
@@ -660,5 +1375,93 @@ test('Editor stability (inline, IME, undo/redo) and new features (codeblock, nes
     assert.equal(hostAfterHtml, hostCheck.beforeHtml, 'Variant 4 must not mutate host webpage DOM');
 
     await page.close();
+  });
+
+  await t.test('BUG-033 E2E: Ctrl+A + Ctrl+C succeeds under Permissions-Policy clipboard-write=() and host copy hijack', async () => {
+    const httpMod = await import('node:http');
+    const mkSrv = (headers, body) => new Promise((resolve) => {
+      const s = httpMod.createServer((_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...headers });
+        res.end(body);
+      });
+      s.listen(0, '127.0.0.1', () => resolve({ s, port: s.address().port }));
+    });
+    const hostHijackHtml = '<!doctype html><html><body><p>Host</p><textarea id="e2e-out"></textarea><script>document.addEventListener("copy", (e) => { e.preventDefault(); e.clipboardData && e.clipboardData.setData("text/plain", "HOST_HIJACKED"); });</script></body></html>';
+    const policyOnlyHtml = '<!doctype html><html><body><p>Host</p><textarea id="e2e-out"></textarea></body></html>';
+    const sHijack = await mkSrv({ 'Permissions-Policy': 'clipboard-write=()' }, hostHijackHtml);
+    const sPolicy = await mkSrv({ 'Permissions-Policy': 'clipboard-write=()' }, policyOnlyHtml);
+    const page = await ext.context.newPage();
+
+    const readOut = async () => {
+      await page.locator('#e2e-out').fill('');
+      await page.locator('#e2e-out').focus();
+      await page.keyboard.press('Control+v');
+      await page.waitForTimeout(80);
+      return page.locator('#e2e-out').inputValue();
+    };
+
+    try {
+      // 1) Permissions-Policy + host bubble copy hijacker
+      await page.goto(`http://127.0.0.1:${sHijack.port}/`);
+      await waitForWebNote(page);
+      await openFreshNote(page);
+      await page.locator('#webnote-shadow-host .nb').last().click();
+      await page.keyboard.type('Protected Note Alpha');
+      await page.waitForTimeout(100);
+      await page.keyboard.press('Control+a');
+      await page.waitForTimeout(80);
+      await page.keyboard.press('Control+c');
+      await page.waitForTimeout(150);
+      assert.equal(await readOut(), 'Protected Note Alpha');
+
+      // 2) Focus stays inside .nb so immediate ArrowRight + Enter + Ctrl+V pastes back
+      await page.goto(`http://127.0.0.1:${sPolicy.port}/`);
+      await waitForWebNote(page);
+      await openFreshNote(page);
+      await page.locator('#webnote-shadow-host .nb').last().click();
+      await page.keyboard.type('Same Note Beta');
+      await page.waitForTimeout(100);
+      await page.keyboard.press('Control+a');
+      await page.waitForTimeout(80);
+      await page.keyboard.press('Control+c');
+      await page.waitForTimeout(150);
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Control+v');
+      await page.waitForTimeout(150);
+      const sameNoteText = await page.evaluate(() => {
+        const sh = document.querySelector('#webnote-shadow-host').shadowRoot;
+        const nbs = sh.querySelectorAll('.nb');
+        return (nbs[nbs.length - 1]?.innerText || '').trim();
+      });
+      assert.match(sameNoteText, /Same Note Beta[\s\S]*Same Note Beta/);
+
+      // 3) Selected table (2x Ctrl+A) + Ctrl+C succeeds under Permissions-Policy + host copy hijacker
+      await page.goto(`http://127.0.0.1:${sHijack.port}/`);
+      await waitForWebNote(page);
+      await openFreshNote(page);
+      await page.locator('#webnote-shadow-host .nb').last().click();
+      await page.keyboard.type('| H1 | H2 |');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('| --- | --- |');
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(120);
+      await page.keyboard.type('cellVal');
+      await page.keyboard.press('Control+a');
+      await page.waitForTimeout(60);
+      await page.keyboard.press('Control+a');
+      await page.waitForTimeout(60);
+      await page.keyboard.press('Control+c');
+      await page.waitForTimeout(150);
+      const tblClip = await readOut();
+      assert.match(tblClip, /\|\s*H1\s*\|\s*H2\s*\|/);
+      assert.match(tblClip, /cellVal/);
+    } finally {
+      await page.close();
+      sHijack.s.closeAllConnections?.();
+      sPolicy.s.closeAllConnections?.();
+      sHijack.s.close();
+      sPolicy.s.close();
+    }
   });
 });

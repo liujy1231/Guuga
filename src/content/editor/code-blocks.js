@@ -1,6 +1,6 @@
 // Generic fenced code block component, HTML code-block extraction helpers & ordered list renumbering helper.
 import { chooseCodeFence } from '../../shared/table-core.mjs';
-import { hooks, t } from '../state.js';
+import { hooks, t, normalizeShortcutKey } from '../state.js';
 import { ICONS } from '../icons.js';
 
 const CODE_LANG_TOKENS = new Set([
@@ -281,15 +281,16 @@ export function createCodeBlockElement({ lang = '', code = '', autoFocus = false
   });
 
   ta.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229 || e.key === 'Process') {
+    const mod = e.ctrlKey || e.metaKey;
+    if (!mod && (e.isComposing || e.keyCode === 229 || e.key === 'Process')) {
       e.stopPropagation();
       return;
     }
-    const mod = e.ctrlKey || e.metaKey;
+    const kLow = normalizeShortcutKey(e);
     // Allow Ctrl+Z / Ctrl+Y inside textarea cleanly; stop propagation to contenteditable parent
     if (e.key !== 'Escape') e.stopPropagation();
 
-    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+    if (mod && !e.altKey && !e.shiftKey && kLow === 'a') {
       const allSelected = !ta.value || (ta.selectionStart === 0 && ta.selectionEnd === ta.value.length);
       if (allSelected && typeof wrap._wnSelectAllNote === 'function') {
         e.preventDefault();
@@ -386,7 +387,12 @@ export function createCodeBlockElement({ lang = '', code = '', autoFocus = false
   });
 
   ta.addEventListener('focus', autoResize);
-  ta.addEventListener('mousedown', (e) => e.stopPropagation());
+  ta.addEventListener('mousedown', (e) => {
+    if (e.button === 2 && ((ta.selectionEnd ?? 0) > (ta.selectionStart ?? 0) || wrap.closest?.('.webnote-sticky')?._wnIsAllSelected?.())) {
+      e.preventDefault();
+    }
+    e.stopPropagation();
+  });
   ta.addEventListener('click', (e) => e.stopPropagation());
 
   wrap.append(head, ta);

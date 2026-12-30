@@ -41,6 +41,8 @@ export const state = {
   onboardingTourActive: false,
   onboardingTourState: null,
   lastShadowPasteSeq: 0,
+  lastShadowCopySeq: 0,
+  lastShadowCutSeq: 0,
 
   initDone: false,
   initPromise: null,
@@ -70,43 +72,7 @@ export const hooks = {
   getShadowSelection: () => null,
   extractFormulaTexFromElement: () => null,
   domNodeToMarkdown: () => '',
-  updateSidebarList: () => {},
-  updateBadge: () => {},
-  saveNote: () => {},
-  saveNotes: () => {},
-  savePageNotes: () => {},
-  saveGlobalNotes: () => {},
-  saveDrawings: () => {},
-  saveHighlights: () => {},
-  saveSidebarPrefs: () => {},
-  saveToolbarState: () => {},
-  renderDrawings: () => {},
-  renderPageNotes: () => {},
-  renderNote: () => {},
-  applyPageNotesVisibility: () => {},
-  updatePinnedPositions: () => {},
-  closeDropdowns: () => {},
-  closeRichContextMenu: () => {},
-  openTableHandleMenu: () => {},
-  openRichContextMenu: () => {},
-  mountStandardMarkdownEditor: () => {},
-  handleTimestampLinkClick: () => {},
-  notifyOnboardingOpacityChange: () => {},
-  notifyOnboardingPaletteInteraction: () => {},
-  advanceOnboardingTourFromAction: () => {},
-  completeOnboardingShortcutTry: () => {},
-  startOnboardingTour: () => {},
-  endOnboardingTour: () => {},
-  openNotePaletteDropdown: () => {},
-  clipToActiveNote: async () => {},
-  clipFromClipboardToActiveNote: async () => {},
-  triggerVideoScreenshot: async () => {},
-  readClipboardForNote: async () => '',
-  readRawClipboardPayload: async () => ({ plain: '', html: '', imageFile: null }),
-  resolveClipboardTextsToMarkdown: () => '',
   parseHtmlTablesToMarkdown: null,
-  startScreenshotMode: () => {},
-  toggleSidebar: () => {},
 };
 
 export function getLocale() {
@@ -121,4 +87,12 @@ export function setLocaleFromPref(pref, browserLang = '') {
 
 export function t(key, vars) {
   return coreT(state.locale, key, vars);
+}
+
+export function normalizeShortcutKey(e) {
+  if (!e) return '';
+  if (e.key && e.key !== 'Process') return e.key.toLowerCase();
+  if (e.code?.startsWith('Key')) return e.code.slice(3).toLowerCase();
+  if (e.code?.startsWith('Digit')) return e.code.slice(5);
+  return '';
 }

@@ -1167,6 +1167,8 @@
     onboardingTourActive: false,
     onboardingTourState: null,
     lastShadowPasteSeq: 0,
+    lastShadowCopySeq: 0,
+    lastShadowCutSeq: 0,
     initDone: false,
     initPromise: null,
     hostObserver: null,
@@ -1193,76 +1195,7 @@
     getShadowSelection: () => null,
     extractFormulaTexFromElement: () => null,
     domNodeToMarkdown: () => "",
-    updateSidebarList: () => {
-    },
-    updateBadge: () => {
-    },
-    saveNote: () => {
-    },
-    saveNotes: () => {
-    },
-    savePageNotes: () => {
-    },
-    saveGlobalNotes: () => {
-    },
-    saveDrawings: () => {
-    },
-    saveHighlights: () => {
-    },
-    saveSidebarPrefs: () => {
-    },
-    saveToolbarState: () => {
-    },
-    renderDrawings: () => {
-    },
-    renderPageNotes: () => {
-    },
-    renderNote: () => {
-    },
-    applyPageNotesVisibility: () => {
-    },
-    updatePinnedPositions: () => {
-    },
-    closeDropdowns: () => {
-    },
-    closeRichContextMenu: () => {
-    },
-    openTableHandleMenu: () => {
-    },
-    openRichContextMenu: () => {
-    },
-    mountStandardMarkdownEditor: () => {
-    },
-    handleTimestampLinkClick: () => {
-    },
-    notifyOnboardingOpacityChange: () => {
-    },
-    notifyOnboardingPaletteInteraction: () => {
-    },
-    advanceOnboardingTourFromAction: () => {
-    },
-    completeOnboardingShortcutTry: () => {
-    },
-    startOnboardingTour: () => {
-    },
-    endOnboardingTour: () => {
-    },
-    openNotePaletteDropdown: () => {
-    },
-    clipToActiveNote: async () => {
-    },
-    clipFromClipboardToActiveNote: async () => {
-    },
-    triggerVideoScreenshot: async () => {
-    },
-    readClipboardForNote: async () => "",
-    readRawClipboardPayload: async () => ({ plain: "", html: "", imageFile: null }),
-    resolveClipboardTextsToMarkdown: () => "",
-    parseHtmlTablesToMarkdown: null,
-    startScreenshotMode: () => {
-    },
-    toggleSidebar: () => {
-    }
+    parseHtmlTablesToMarkdown: null
   };
   function getLocale() {
     return state.locale;
@@ -1274,6 +1207,13 @@
   }
   function t2(key, vars) {
     return t(state.locale, key, vars);
+  }
+  function normalizeShortcutKey(e) {
+    if (!e) return "";
+    if (e.key && e.key !== "Process") return e.key.toLowerCase();
+    if (e.code?.startsWith("Key")) return e.code.slice(3).toLowerCase();
+    if (e.code?.startsWith("Digit")) return e.code.slice(5);
+    return "";
   }
 
   // src/shared/url-rules.mjs
@@ -1462,13 +1402,74 @@
     return out;
   }
   function escapeTableCellMd(text) {
-    return String(text ?? "").replace(/\u200B/g, "").replace(/\u00A0/g, " ").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/<br\s*\/?>/gi, "\n").split("\n").map((part) => escapeCellPipesOutsideMath(part).trim()).filter((part, idx, arr) => part.length > 0 || arr.length > 1 && idx > 0 && idx < arr.length - 1).join("<br>").trim();
+    return String(text ?? "").replace(/[\u200B\uFEFF]/g, "").replace(/\u00A0/g, " ").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/<br\s*\/?>/gi, "\n").split("\n").map((part) => escapeCellPipesOutsideMath(part).trim()).filter((part, idx, arr) => part.length > 0 || arr.length > 1 && idx > 0 && idx < arr.length - 1).join("<br>").trim();
   }
   function isTableSeparatorLine(line) {
-    const t3 = (line || "").trim().replace(/｜/g, "|");
+    const t3 = (line || "").trim().replace(/｜/g, "|").replace(/[–—]/g, "--");
     if (!t3 || !t3.includes("-")) return false;
     if (/^\|\s*:?-{2,}:?\s*\|$/.test(t3)) return true;
-    return /^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(t3);
+    return /^\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(t3);
+  }
+  function hasGfmTableBlock(rawText) {
+    if (!rawText || typeof rawText !== "string" || !/[|｜]/.test(rawText)) return false;
+    const lines = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+    let activeFence = null;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (activeFence) {
+        if (isFenceClose(line, activeFence.char, activeFence.len)) activeFence = null;
+        continue;
+      }
+      const open = matchFenceOpen(line);
+      if (open) {
+        activeFence = open;
+        continue;
+      }
+      if (/[|｜]/.test(line) && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function cleanGfmTableLines(rawLines) {
+    const lines = Array.isArray(rawLines) ? rawLines : String(rawLines ?? "").split("\n");
+    const hasPipe = (s) => /[|｜]/.test(s || "");
+    const normSep = (s) => s.replace(/｜/g, "|").replace(/[–—]/g, "--");
+    const compacted = [];
+    for (let i = 0; i < lines.length; i++) {
+      const cur = lines[i];
+      if (cur.trim() === "" && compacted.length > 0 && i + 1 < lines.length) {
+        const prev = compacted[compacted.length - 1];
+        const next = lines[i + 1];
+        if (hasPipe(prev) && isTableSeparatorLine(next)) continue;
+        if (isTableSeparatorLine(prev) && hasPipe(next) && !isTableSeparatorLine(next) && !matchFenceOpen(next) && !/^\s*#{1,6}\s/.test(next)) continue;
+      }
+      compacted.push(cur);
+    }
+    const out = [];
+    let inTable = false;
+    for (let i = 0; i < compacted.length; i++) {
+      const cur = compacted[i];
+      if (i + 1 < compacted.length && hasPipe(cur) && isTableSeparatorLine(compacted[i + 1])) {
+        out.push(decodeHtmlEntitiesSafe(cur.replace(/｜/g, "|")));
+        out.push(normSep(compacted[i + 1]));
+        inTable = true;
+        i++;
+        continue;
+      }
+      if (inTable && hasPipe(cur) && !isTableSeparatorLine(cur) && !matchFenceOpen(cur) && !/^\s*#{1,6}\s/.test(cur)) {
+        out.push(decodeHtmlEntitiesSafe(cur.replace(/｜/g, "|")));
+        continue;
+      }
+      inTable = false;
+      if (/^\s*[|｜].*[|｜]\s*$/.test(cur)) {
+        const norm = cur.replace(/｜/g, "|");
+        out.push(isTableSeparatorLine(norm) ? normSep(norm) : decodeHtmlEntitiesSafe(norm));
+      } else {
+        out.push(cur);
+      }
+    }
+    return out;
   }
   function splitTableRow(line) {
     let s = (line || "").trim();
@@ -1658,7 +1659,7 @@
     if (/```|~~~/.test(rawText)) return null;
     if (!rawText.includes("	")) return null;
     const parsed = parseTsvMatrix(rawText);
-    if (parsed.length < 2) return null;
+    if (parsed.length < 2 || parsed[0].length < 2) return null;
     const tabRows = parsed.filter((r) => r.length >= 2).length;
     if (tabRows < Math.max(2, Math.floor(parsed.length * 0.7))) return null;
     return formatRowsAsGfmTable(parsed);
@@ -2044,20 +2045,7 @@ $$${cleaned}$$
     text = text.replace(/^([ \t]*)[*•] (?=\S)/gm, "$1- ");
     text = text.replace(/^(\t+)(?=(?:- |\d+\. ))/gm, (_, tabs) => "  ".repeat(tabs.length));
     text = text.replace(/\uE000WN_CODE_(\d+)\uE001/g, (_, i) => placeholders[Number(i)] || "");
-    const rawLines = text.split("\n");
-    const cleanedLines = [];
-    for (let i = 0; i < rawLines.length; i++) {
-      const cur = rawLines[i];
-      if (cur.trim() === "" && cleanedLines.length > 0 && cleanedLines[cleanedLines.length - 1].includes("|") && i + 1 < rawLines.length && isTableSeparatorLine(rawLines[i + 1])) {
-        continue;
-      }
-      if (/^\s*[|｜].*[|｜]\s*$/.test(cur)) {
-        const normalizedPipeLine = cur.replace(/｜/g, "|");
-        cleanedLines.push(isTableSeparatorLine(normalizedPipeLine) ? normalizedPipeLine : decodeHtmlEntitiesSafe(normalizedPipeLine));
-      } else {
-        cleanedLines.push(cur);
-      }
-    }
+    const cleanedLines = cleanGfmTableLines(text.split("\n"));
     return cleanedLines.join("\n").replace(/\n{3,}/g, "\n\n");
   }
   function normalizeAiMarkdown(raw, options = {}) {
@@ -2079,8 +2067,8 @@ $$${cleaned}$$
             }
           }
           const lines = trimmed.split("\n").map((l) => l.trim()).filter(Boolean);
-          if (lines.length >= 2 && lines[0].includes("|") && isTableSeparatorLine(lines[1]) && lines.every((l) => l.includes("|") || isTableSeparatorLine(l))) {
-            outParts.push({ type: "text", content: lines.join("\n") });
+          if (lines.length >= 2 && /[|｜]/.test(lines[0]) && isTableSeparatorLine(lines[1]) && lines.every((l) => /[|｜]/.test(l) || isTableSeparatorLine(l))) {
+            outParts.push({ type: "text", content: cleanGfmTableLines(lines).join("\n") });
             continue;
           }
         }
@@ -2124,7 +2112,7 @@ ${part.content}`;
     if (/(?:^|\n)#{1,6} \S/.test(rawText)) return true;
     if (/(?:^|\n)```/.test(rawText)) return true;
     if (/\*\*[^*\n]+\*\*/.test(rawText)) return true;
-    if (/(?:^|\n)\|.+\|\n\|?\s*:?-{2,}/.test(rawText)) return true;
+    if (hasGfmTableBlock(rawText)) return true;
     return false;
   }
   function wrapInlineMarker(raw, open, close) {
@@ -3722,13 +3710,14 @@ ${fence}
       wrap._wnOnChange?.();
     });
     ta.addEventListener("keydown", (e) => {
-      if (e.isComposing || e.keyCode === 229 || e.key === "Process") {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod && (e.isComposing || e.keyCode === 229 || e.key === "Process")) {
         e.stopPropagation();
         return;
       }
-      const mod = e.ctrlKey || e.metaKey;
+      const kLow = normalizeShortcutKey(e);
       if (e.key !== "Escape") e.stopPropagation();
-      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a") {
+      if (mod && !e.altKey && !e.shiftKey && kLow === "a") {
         const allSelected = !ta.value || ta.selectionStart === 0 && ta.selectionEnd === ta.value.length;
         if (allSelected && typeof wrap._wnSelectAllNote === "function") {
           e.preventDefault();
@@ -3817,7 +3806,12 @@ ${fence}
       }
     });
     ta.addEventListener("focus", autoResize);
-    ta.addEventListener("mousedown", (e) => e.stopPropagation());
+    ta.addEventListener("mousedown", (e) => {
+      if (e.button === 2 && ((ta.selectionEnd ?? 0) > (ta.selectionStart ?? 0) || wrap.closest?.(".webnote-sticky")?._wnIsAllSelected?.())) {
+        e.preventDefault();
+      }
+      e.stopPropagation();
+    });
     ta.addEventListener("click", (e) => e.stopPropagation());
     wrap.append(head, ta);
     wrap._wnFocusInput = () => {
@@ -4078,26 +4072,49 @@ ${imgMd}` : `[${tsLabel}](${tsUrl}) ${imgMd}`;
     return imgMd;
   }
 
-  // src/content/editor/tables.js
-  var showToast = (...a) => hooks.showToast(...a);
-  var extractFormulaTexFromElement = (...a) => hooks.extractFormulaTexFromElement(...a);
-  function notifyOversizedTable(rowCount, colCount) {
-    showToast(t2("table.oversized", { rows: rowCount, cols: colCount, maxRows: WN_TABLE_MAX_ROWS, maxCols: WN_TABLE_MAX_COLS }));
+  // src/content/editor/table-extract.js
+  var extractFormulaTexFromElement = (...a) => hooks.extractFormulaTexFromElement?.(...a) ?? null;
+  var SR_ONLY_CLS_RE = /\b(?:sr-only|visually-hidden|visuallyhidden|screen-reader-text)\b/i;
+  var ARIA_TABLE_ROLES = /* @__PURE__ */ new Set(["table", "grid", "treegrid"]);
+  var ARIA_ROW_ROLES = /* @__PURE__ */ new Set(["rowgroup", "row"]);
+  var ARIA_CELL_ROLES = /* @__PURE__ */ new Set(["columnheader", "rowheader", "cell", "gridcell"]);
+  var HTML_TABLE_SECTION_TAGS = /* @__PURE__ */ new Set(["THEAD", "TBODY", "TFOOT", "COLGROUP", "CAPTION", "TR"]);
+  var HTML_TABLE_CELL_TAGS = /* @__PURE__ */ new Set(["TH", "TD"]);
+  var BLOCK_OR_MEDIA_SEL = "p, ul, ol, table, pre, blockquote, h1, h2, h3, h4, h5, h6, article, section, img, math, .katex, mjx-container";
+  function getRole(el) {
+    return (el?.getAttribute?.("role") || "").trim().toLowerCase();
   }
   function isHiddenDomElement(el) {
     if (!el || el.nodeType !== 1) return false;
-    if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true") return true;
-    const cls = (el.getAttribute("class") || "").toLowerCase();
-    if (/\b(?:sr-only|visually-hidden|visuallyhidden|screen-reader-text)\b/.test(cls)) return true;
-    const style = (el.getAttribute("style") || "").toLowerCase().replace(/\s+/g, "");
+    if (el.hasAttribute?.("hidden") || el.getAttribute?.("aria-hidden") === "true") return true;
+    const cls = (el.getAttribute?.("class") || "").toLowerCase();
+    if (SR_ONLY_CLS_RE.test(cls)) return true;
+    const style = (el.getAttribute?.("style") || "").toLowerCase().replace(/\s+/g, "");
     if (!style) return false;
     if (/display:none/.test(style) || /visibility:hidden/.test(style) || /mso-hide:all/.test(style)) return true;
     if (/(?:^|;)width:0(?:px|pt|%)?(?:;|$)/.test(style) || /(?:^|;)height:0(?:px|pt|%)?(?:;|$)/.test(style)) return true;
     return false;
   }
+  function isUiChromeNode(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const cls = el.getAttribute?.("class") || "";
+    if (SR_ONLY_CLS_RE.test(cls)) return true;
+    const role = getRole(el);
+    if (role === "toolbar") return true;
+    if (role === "button") {
+      if (el.querySelector?.(BLOCK_OR_MEDIA_SEL)) return false;
+      const text = (el.textContent || "").replace(/[\u200B\uFEFF\u00A0]/g, " ").trim();
+      return !text.includes("\n") && text.length <= 40;
+    }
+    return false;
+  }
+  function isAriaTableElement(el) {
+    if (!el || el.nodeType !== 1 || isHiddenDomElement(el)) return false;
+    return ARIA_TABLE_ROLES.has(getRole(el));
+  }
   function isLikelyLayoutTable(tableEl) {
     if (!tableEl) return true;
-    const role = (tableEl.getAttribute("role") || "").toLowerCase();
+    const role = getRole(tableEl);
     if (role === "presentation" || role === "none") return true;
     const rows = Array.from(tableEl.querySelectorAll("tr")).filter((tr) => tr.closest("table") === tableEl && !isHiddenDomElement(tr));
     if (rows.length === 0) return true;
@@ -4114,28 +4131,28 @@ ${imgMd}` : `[${tsLabel}](${tsUrl}) ${imgMd}`;
       if (!node) return "";
       if (node.nodeType === 3) return decodeHtmlEntitiesSafe(node.textContent);
       if (node.nodeType !== 1) return "";
-      if (node.hasAttribute("hidden")) return "";
-      const nodeStyle = (node.getAttribute("style") || "").toLowerCase().replace(/\s+/g, "");
+      if (node.hasAttribute?.("hidden")) return "";
+      const nodeStyle = (node.getAttribute?.("style") || "").toLowerCase().replace(/\s+/g, "");
       if (/display:none|visibility:hidden|mso-hide:all/.test(nodeStyle)) return "";
       const formula = extractFormulaTexFromElement(node);
       if (formula && formula.tex) return `$${formula.tex}$`;
-      if (isHiddenDomElement(node)) return "";
+      if (isHiddenDomElement(node) || isUiChromeNode(node)) return "";
       const tag = node.tagName.toUpperCase();
-      if (["SCRIPT", "STYLE", "NOSCRIPT", "IFRAME"].includes(tag)) return "";
+      if (["SCRIPT", "STYLE", "NOSCRIPT", "IFRAME", "BUTTON", "TEMPLATE", "TEXTAREA", "SELECT"].includes(tag)) return "";
       if (tag === "INPUT") {
-        const tp = (node.getAttribute("type") || "").toLowerCase();
-        if (tp === "checkbox") return node.hasAttribute("checked") ? "☑ " : "☐ ";
+        const tp = (node.getAttribute?.("type") || "").toLowerCase();
+        if (tp === "checkbox") return node.hasAttribute?.("checked") ? "☑ " : "☐ ";
         return "";
       }
       if (tag === "SVG") {
-        const aria = `${node.getAttribute("aria-label") || ""} ${node.getAttribute("class") || ""}`.toLowerCase();
+        const aria = `${node.getAttribute?.("aria-label") || ""} ${node.getAttribute?.("class") || ""}`.toLowerCase();
         if (/check|tick|success|yes/.test(aria)) return "✓ ";
         if (/cross|close|fail|no|times/.test(aria)) return "✗ ";
         return "";
       }
       if (tag === "BR") return "\n";
       if (tag === "DIV" && /line-?break/i.test(typeof node.className === "string" ? node.className : "") && !node.textContent.trim() && !node.children.length) return "\n";
-      if (node.classList?.contains("katex-html") && node.parentElement?.querySelector?.(".katex-mathml, math, annotation") || node.classList?.contains("MathJax_Preview") || tag === "MJX-MATH") return "";
+      if (node.classList?.contains?.("katex-html") && node.parentElement?.querySelector?.(".katex-mathml, math, annotation") || node.classList?.contains?.("MathJax_Preview") || tag === "MJX-MATH" || tag === "MJX-ASSISTIVE-MML") return "";
       if (tag === "TABLE") {
         const nestedRows = Array.from(node.querySelectorAll("tr")).filter((tr) => tr.closest("table") === node && !isHiddenDomElement(tr));
         return nestedRows.map(
@@ -4144,7 +4161,7 @@ ${imgMd}` : `[${tsLabel}](${tsUrl}) ${imgMd}`;
       }
       if (tag === "A") {
         const inner2 = Array.from(node.childNodes).map(extractNode).join("").trim();
-        const rawHref = (node.getAttribute("href") || "").trim();
+        const rawHref = (node.getAttribute?.("href") || "").trim();
         if (!rawHref || /^(?:javascript:|#)/i.test(rawHref)) return inner2;
         let absHref = rawHref;
         try {
@@ -4154,17 +4171,27 @@ ${imgMd}` : `[${tsLabel}](${tsUrl}) ${imgMd}`;
         return inner2 && /^https?:\/\//i.test(absHref) ? `[${inner2}](${absHref})` : inner2;
       }
       if (tag === "IMG") {
-        const alt = (node.getAttribute("alt") || "").trim();
-        return alt || "";
+        return (node.getAttribute?.("alt") || "").trim();
       }
       if (tag === "CODE") {
-        const txt = node.textContent.trim();
+        const txt = node.textContent.replace(/[\r\n]+/g, " ").trim();
         return txt ? `\`${txt}\`` : "";
       }
-      const inner = Array.from(node.childNodes).map(extractNode).join("");
-      if ((tag === "STRONG" || tag === "B") && inner.trim()) return `**${inner.trim()}**`;
-      if ((tag === "EM" || tag === "I") && inner.trim()) return `*${inner.trim()}*`;
-      if ((tag === "DEL" || tag === "S") && inner.trim()) return `~~${inner.trim()}~~`;
+      let inner = Array.from(node.childNodes).map(extractNode).join("");
+      if ((tag === "STRONG" || tag === "B") && inner.trim()) {
+        return node.parentElement?.closest?.('strong, b, th, [role="columnheader"]') ? inner : wrapInlineMarker(inner, "**", "**");
+      }
+      if ((tag === "EM" || tag === "I") && inner.trim()) {
+        return node.parentElement?.closest?.("em, i") ? inner : wrapInlineMarker(inner, "*", "*");
+      }
+      if ((tag === "DEL" || tag === "S") && inner.trim()) return wrapInlineMarker(inner, "~~", "~~");
+      if (tag === "MARK" && inner.trim()) return wrapInlineMarker(inner, "==", "==");
+      if (tag === "SPAN" && !node.querySelector?.("p, div, ul, ol, li, table")) {
+        const isBold = node.getAttribute?.("data-wn-bold") === "1" || /font-weight\s*:\s*(?:bold|[6-9]00)/.test(nodeStyle);
+        const isItalic = node.getAttribute?.("data-wn-italic") === "1" || /font-style\s*:\s*italic/.test(nodeStyle);
+        if (isBold && !node.closest?.('strong, b, th, [role="columnheader"]')) inner = wrapInlineMarker(inner, "**", "**");
+        if (isItalic && !node.closest?.("em, i")) inner = wrapInlineMarker(inner, "*", "*");
+      }
       if (["P", "DIV", "LI"].includes(tag) && inner.trim()) return `
 ${inner.trim()}
 `;
@@ -4175,90 +4202,32 @@ ${inner.trim()}
     return escapeTableCellMd(raw);
   }
   function detectCellAlign(cellEl) {
-    const attrAlign = (cellEl.getAttribute("align") || "").toLowerCase();
+    const attrAlign = (cellEl.getAttribute?.("align") || "").toLowerCase();
     if (["left", "center", "right"].includes(attrAlign)) return attrAlign;
-    const style = (cellEl.getAttribute("style") || "").toLowerCase();
+    const style = (cellEl.getAttribute?.("style") || "").toLowerCase();
     const m = style.match(/text-align\s*:\s*(left|center|right)/);
     return m ? m[1] : null;
   }
-  function convertHtmlTableElementToGfm(tableEl, baseUrl) {
-    if (!tableEl || isLikelyLayoutTable(tableEl)) return null;
-    const colTags = Array.from(tableEl.querySelectorAll("colgroup > col, col")).filter((c) => c.closest("table") === tableEl);
-    const hiddenColIndices = /* @__PURE__ */ new Set();
-    let colPos = 0;
-    colTags.forEach((col) => {
-      const span = Math.max(1, parseInt(col.getAttribute("span") || "1", 10) || 1);
-      if (isHiddenDomElement(col)) {
-        for (let k = 0; k < span; k++) hiddenColIndices.add(colPos + k);
-      }
-      colPos += span;
-    });
-    const trs = Array.from(tableEl.querySelectorAll("tr")).filter((tr) => tr.closest("table") === tableEl && !isHiddenDomElement(tr));
-    if (!trs.length) return null;
-    const grid = [];
-    const gridMeta = [];
-    const colAligns = [];
-    let maxCols = 0;
-    trs.forEach((tr, rIdx) => {
-      if (!grid[rIdx]) {
-        grid[rIdx] = [];
-        gridMeta[rIdx] = [];
-      }
-      let cIdx = 0;
-      const cells = Array.from(tr.children).filter((c) => (c.tagName === "TH" || c.tagName === "TD") && !isHiddenDomElement(c));
-      if (cells.length === 0) return;
-      const isInThead = !!tr.closest("thead");
-      const allTh = cells.every((c) => c.tagName === "TH");
-      cells.forEach((cell) => {
-        while (grid[rIdx][cIdx] !== void 0) cIdx++;
-        const rowspan = Math.max(1, Math.min(30, parseInt(cell.getAttribute("rowspan") || "1", 10) || 1));
-        const colspan = Math.max(1, Math.min(30, parseInt(cell.getAttribute("colspan") || "1", 10) || 1));
-        const text = extractCleanCellMarkdown(cell, baseUrl);
-        const align = detectCellAlign(cell);
-        if (align && !colAligns[cIdx]) colAligns[cIdx] = align;
-        for (let dr = 0; dr < rowspan; dr++) {
-          for (let dc = 0; dc < colspan; dc++) {
-            const rr = rIdx + dr;
-            const cc = cIdx + dc;
-            if (!grid[rr]) {
-              grid[rr] = [];
-              gridMeta[rr] = [];
-            }
-            const isHeaderCell = isInThead || allTh || cell.tagName === "TH";
-            grid[rr][cc] = dr === 0 && dc === 0 ? text : isHeaderCell ? text : "";
-            gridMeta[rr][cc] = { isHeader: isHeaderCell, isOrigin: dr === 0 && dc === 0 };
-          }
-        }
-        cIdx += colspan;
-        if (cIdx > maxCols) maxCols = cIdx;
-      });
-    });
-    const activeEntries = grid.map((row, r) => row && row.some((v) => v !== void 0) ? { row, meta: gridMeta[r] || [] } : null).filter(Boolean);
+  function buildGfmFromGrid(grid, gridMeta, colAligns, maxCols, hiddenColIndices = /* @__PURE__ */ new Set(), { requireNonEmpty = false } = {}) {
+    const activeEntries = grid.map((row, r) => row?.some((v) => v !== void 0) ? { row, meta: gridMeta[r] || [] } : null).filter(Boolean);
     const activeRows = activeEntries.map((e) => e.row);
     const activeMeta = activeEntries.map((e) => e.meta);
     if (!activeRows.length || maxCols === 0) return null;
     const keptColIndices = [];
-    for (let c = 0; c < maxCols; c++) {
-      if (!hiddenColIndices.has(c)) keptColIndices.push(c);
-    }
+    for (let c = 0; c < maxCols; c++) if (!hiddenColIndices.has(c)) keptColIndices.push(c);
     const colCount = keptColIndices.length;
     if (colCount === 0) return null;
+    if (requireNonEmpty && !activeRows.some((r) => keptColIndices.some((c) => (r?.[c] || "").trim().length > 0))) return null;
     let headerRowCount = 0;
     for (let r = 0; r < activeRows.length; r++) {
       const metaRow = activeMeta[r] || [];
-      const hasCells = metaRow.some(Boolean);
-      if (hasCells && metaRow.every((m) => !m || m.isHeader)) {
-        headerRowCount = r + 1;
-      } else {
-        break;
-      }
+      if (metaRow.some(Boolean) && metaRow.every((m) => !m || m.isHeader)) headerRowCount = r + 1;
+      else break;
     }
     if (headerRowCount === 0) headerRowCount = 1;
     if (headerRowCount >= activeRows.length && activeRows.length > 1) headerRowCount = activeRows.length - 1;
     const totalLogicalRows = 1 + Math.max(0, activeRows.length - headerRowCount);
-    if (isTableOversized(totalLogicalRows, colCount)) {
-      return { oversized: true, rows: totalLogicalRows, cols: colCount };
-    }
+    if (isTableOversized(totalLogicalRows, colCount)) return { oversized: true, rows: totalLogicalRows, cols: colCount };
     const headers = keptColIndices.map((origCol) => {
       const parts = [];
       for (let r = 0; r < headerRowCount; r++) {
@@ -4268,16 +4237,240 @@ ${inner.trim()}
       return parts.join(" · ") || "";
     });
     const aligns = keptColIndices.map((origCol) => colAligns[origCol] || "left");
-    const bodyRows = activeRows.slice(headerRowCount).map(
-      (row) => keptColIndices.map((origCol) => row?.[origCol] ?? "")
-    );
+    const bodyRows = activeRows.slice(headerRowCount).map((row) => keptColIndices.map((origCol) => row?.[origCol] ?? ""));
     if (bodyRows.length === 0) bodyRows.push(Array(colCount).fill(""));
-    const gfm = [
-      `| ${headers.join(" | ")} |`,
-      `| ${aligns.map(alignToSep).join(" | ")} |`,
-      ...bodyRows.map((r) => `| ${r.join(" | ")} |`)
-    ].join("\n");
+    const gfm = [`| ${headers.join(" | ")} |`, `| ${aligns.map(alignToSep).join(" | ")} |`, ...bodyRows.map((r) => `| ${r.join(" | ")} |`)].join("\n");
     return { gfm, rows: totalLogicalRows, cols: colCount };
+  }
+  function buildGfmFromRowDescs(rowDescs, baseUrl, hiddenColIndices = /* @__PURE__ */ new Set(), opts = {}) {
+    const grid = [], gridMeta = [], colAligns = [];
+    let maxCols = 0;
+    rowDescs.forEach(({ cells, isInThead }, rIdx) => {
+      if (!cells.length) return;
+      if (!grid[rIdx]) {
+        grid[rIdx] = [];
+        gridMeta[rIdx] = [];
+      }
+      let cIdx = 0;
+      const allHeader = cells.every((c) => c.isHeader);
+      cells.forEach(({ el, isHeader, rowspan, colspan }) => {
+        while (grid[rIdx][cIdx] !== void 0) cIdx++;
+        const text = extractCleanCellMarkdown(el, baseUrl);
+        const align = detectCellAlign(el);
+        if (align && !colAligns[cIdx]) colAligns[cIdx] = align;
+        const cellIsHeader = isInThead || allHeader || isHeader;
+        for (let dr = 0; dr < rowspan; dr++) {
+          for (let dc = 0; dc < colspan; dc++) {
+            const rr = rIdx + dr, cc = cIdx + dc;
+            if (!grid[rr]) {
+              grid[rr] = [];
+              gridMeta[rr] = [];
+            }
+            grid[rr][cc] = dr === 0 && dc === 0 ? text : cellIsHeader ? text : "";
+            gridMeta[rr][cc] = { isHeader: cellIsHeader, isOrigin: dr === 0 && dc === 0 };
+          }
+        }
+        cIdx += colspan;
+        if (cIdx > maxCols) maxCols = cIdx;
+      });
+    });
+    return { maxCols, result: buildGfmFromGrid(grid, gridMeta, colAligns, maxCols, hiddenColIndices, opts) };
+  }
+  var clampSpan = (val) => Math.max(1, Math.min(30, parseInt(val || "1", 10) || 1));
+  function htmlRowsToDescriptors(rowItems) {
+    return rowItems.map(({ tr, isInThead }) => ({
+      isInThead,
+      cells: Array.from(tr.children || []).filter((c) => (c.tagName === "TH" || c.tagName === "TD") && !isHiddenDomElement(c)).map((el) => ({ el, isHeader: el.tagName === "TH", rowspan: clampSpan(el.getAttribute?.("rowspan")), colspan: clampSpan(el.getAttribute?.("colspan")) }))
+    })).filter((r) => r.cells.length > 0);
+  }
+  function collectAriaRowDescriptors(rowNodes) {
+    return rowNodes.filter((r) => r && !isHiddenDomElement(r)).map((row) => ({
+      isInThead: false,
+      cells: Array.from(row.children || []).filter((c) => c.nodeType === 1 && ARIA_CELL_ROLES.has(getRole(c)) && !isHiddenDomElement(c)).map((el) => ({ el, isHeader: getRole(el) === "columnheader", rowspan: clampSpan(el.getAttribute?.("aria-rowspan")), colspan: clampSpan(el.getAttribute?.("aria-colspan")) }))
+    })).filter((r) => r.cells.length > 0);
+  }
+  function expandAriaRowNodes(containerNodes) {
+    const rows = [];
+    for (const node of containerNodes) {
+      if (!node || node.nodeType !== 1 || isHiddenDomElement(node)) continue;
+      const role = getRole(node);
+      if (role === "row") rows.push(node);
+      else if (role === "rowgroup") rows.push(...Array.from(node.children || []).filter((ch) => ch.nodeType === 1 && getRole(ch) === "row" && !isHiddenDomElement(ch)));
+    }
+    return rows;
+  }
+  function convertHtmlTableElementToGfm(tableEl, baseUrl) {
+    if (!tableEl || isLikelyLayoutTable(tableEl)) return null;
+    const hiddenColIndices = /* @__PURE__ */ new Set();
+    let colPos = 0;
+    Array.from(tableEl.querySelectorAll("colgroup > col, col")).filter((c) => c.closest("table") === tableEl).forEach((col) => {
+      const span = Math.max(1, parseInt(col.getAttribute?.("span") || "1", 10) || 1);
+      if (isHiddenDomElement(col)) for (let k = 0; k < span; k++) hiddenColIndices.add(colPos + k);
+      colPos += span;
+    });
+    const trs = Array.from(tableEl.querySelectorAll("tr")).filter((tr) => tr.closest("table") === tableEl && !isHiddenDomElement(tr));
+    if (!trs.length) return null;
+    const rowDescs = htmlRowsToDescriptors(trs.map((tr) => ({ tr, isInThead: !!tr.closest?.("thead") })));
+    return buildGfmFromRowDescs(rowDescs, baseUrl, hiddenColIndices).result;
+  }
+  function convertAriaTableElementToGfm(tableEl, baseUrl) {
+    if (!isAriaTableElement(tableEl)) return null;
+    const role = getRole(tableEl);
+    const rowDescs = collectAriaRowDescriptors(expandAriaRowNodes(Array.from(tableEl.children || [])));
+    if (!rowDescs.length) return null;
+    const { maxCols, result } = buildGfmFromRowDescs(rowDescs, baseUrl, /* @__PURE__ */ new Set(), { requireNonEmpty: true });
+    if ((role === "grid" || role === "treegrid") && (maxCols < 2 || rowDescs.length < 2 && !rowDescs.some((r) => r.cells.every((c) => c.isHeader)))) {
+      return null;
+    }
+    return result;
+  }
+  var isOrphanHtmlTableNode = (el) => !!(el && el.nodeType === 1 && HTML_TABLE_SECTION_TAGS.has(el.tagName.toUpperCase()));
+  var isOrphanHtmlCellNode = (el) => !!(el && el.nodeType === 1 && HTML_TABLE_CELL_TAGS.has(el.tagName.toUpperCase()));
+  var isOrphanAriaRowNode = (el) => !!(el && el.nodeType === 1 && ARIA_ROW_ROLES.has(getRole(el)));
+  function convertOrphanTableNodesToGfm(nodes, baseUrl) {
+    const els = (nodes || []).filter((n) => n && n.nodeType === 1 && !isHiddenDomElement(n));
+    if (!els.length) return null;
+    if (els.every(isOrphanAriaRowNode)) {
+      const rowDescs = collectAriaRowDescriptors(expandAriaRowNodes(els));
+      return rowDescs.length ? buildGfmFromRowDescs(rowDescs, baseUrl, /* @__PURE__ */ new Set(), { requireNonEmpty: true }).result : null;
+    }
+    if (els.every(isOrphanHtmlCellNode)) {
+      if (els.length < 2) return null;
+      const rowDescs = [{ isInThead: false, cells: els.map((el) => ({ el, isHeader: el.tagName.toUpperCase() === "TH", rowspan: clampSpan(el.getAttribute?.("rowspan")), colspan: clampSpan(el.getAttribute?.("colspan")) })) }];
+      return buildGfmFromRowDescs(rowDescs, baseUrl).result;
+    }
+    const rowItems = [];
+    for (const el of els) {
+      const tag = el.tagName.toUpperCase();
+      if (tag === "TR") rowItems.push({ tr: el, isInThead: false });
+      else if (tag === "THEAD" || tag === "TBODY" || tag === "TFOOT") {
+        for (const ch of Array.from(el.children || [])) {
+          if (ch.nodeType === 1 && ch.tagName.toUpperCase() === "TR" && !isHiddenDomElement(ch)) rowItems.push({ tr: ch, isInThead: tag === "THEAD" });
+        }
+      }
+    }
+    return rowItems.length ? buildGfmFromRowDescs(htmlRowsToDescriptors(rowItems), baseUrl).result : null;
+  }
+  function wrapOrphanTableHtml(rawHtml) {
+    if (!rawHtml || typeof rawHtml !== "string") return rawHtml;
+    if (/<table\b/i.test(rawHtml)) return rawHtml;
+    const openRe = /<(thead|tbody|tfoot|colgroup|caption|tr|th|td)\b/gi;
+    const firstMatch = openRe.exec(rawHtml);
+    if (!firstMatch) return rawHtml;
+    const startIdx = firstMatch.index;
+    const closeRe = /<\/(thead|tbody|tfoot|colgroup|caption|tr|th|td)\s*>/gi;
+    let endIdx = rawHtml.length;
+    let cm;
+    while ((cm = closeRe.exec(rawHtml)) !== null) {
+      endIdx = cm.index + cm[0].length;
+    }
+    const before = rawHtml.slice(0, startIdx);
+    const frag = rawHtml.slice(startIdx, endIdx);
+    const after = rawHtml.slice(endIdx);
+    if (/<(?:thead|tbody|tfoot|colgroup|caption)\b/i.test(frag)) {
+      return `${before}<table>${frag}</table>${after}`;
+    }
+    if (/<tr\b/i.test(frag)) {
+      return `${before}<table><tbody>${frag}</tbody></table>${after}`;
+    }
+    const cellMatches = frag.match(/<(?:th|td)\b/gi) || [];
+    if (cellMatches.length >= 2) {
+      return `${before}<table><tbody><tr>${frag}</tr></tbody></table>${after}`;
+    }
+    return rawHtml;
+  }
+  function wrapOrphanTableDomNodes(container) {
+    if (!container?.childNodes || typeof document === "undefined" || typeof document.createElement !== "function" || typeof container.insertBefore !== "function") {
+      return;
+    }
+    const children = Array.from(container.childNodes);
+    const wrapRuns = (predicate, minEls, makeWrapper) => {
+      let i = 0;
+      while (i < children.length) {
+        if (!predicate(children[i])) {
+          i++;
+          continue;
+        }
+        const run = [children[i]];
+        let j = i + 1;
+        while (j < children.length) {
+          const cur = children[j];
+          if (predicate(cur) || cur.nodeType === 3 && !cur.textContent.trim()) {
+            run.push(cur);
+            j++;
+          } else break;
+        }
+        while (run.length > 0 && run[run.length - 1].nodeType === 3) run.pop();
+        const matchedEls = run.filter(predicate);
+        if (matchedEls.length >= minEls) {
+          const { outer, inner } = makeWrapper();
+          container.insertBefore(outer, run[0]);
+          for (const node of run) inner.appendChild(node);
+        }
+        i = j;
+      }
+    };
+    wrapRuns(isOrphanHtmlTableNode, 1, () => {
+      const t3 = document.createElement("table");
+      return { outer: t3, inner: t3 };
+    });
+    wrapRuns(isOrphanHtmlCellNode, 2, () => {
+      const t3 = document.createElement("table");
+      const tb = document.createElement("tbody");
+      const tr = document.createElement("tr");
+      tb.appendChild(tr);
+      t3.appendChild(tb);
+      return { outer: t3, inner: tr };
+    });
+    wrapRuns(isOrphanAriaRowNode, 1, () => {
+      const d = document.createElement("div");
+      d.setAttribute("role", "table");
+      return { outer: d, inner: d };
+    });
+  }
+  function isTableOnlyClipboardBody(body) {
+    if (!body?.cloneNode) return false;
+    const probe = body.cloneNode(true);
+    probe.querySelectorAll('table, [role="table"], [role="grid"], [role="treegrid"], button, [role="toolbar"], .sr-only, .visually-hidden, .visuallyhidden, .screen-reader-text, [aria-hidden="true"]').forEach((n) => n.remove());
+    probe.querySelectorAll('[role="button"]').forEach((n) => {
+      if (isUiChromeNode(n)) n.remove();
+    });
+    return !probe.textContent.replace(/[\u200B\uFEFF\u00A0]/g, "").trim() && !probe.querySelector("img, math, .katex, mjx-container, .MathJax");
+  }
+  function renderChildrenWithOrphanTables(parent, renderChild, customOpts, oversizedRef) {
+    const nodes = Array.from(parent.childNodes || []);
+    const tag = parent.tagName?.toUpperCase?.() || "";
+    if (customOpts.inPre || ["TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TH", "TD"].includes(tag) || isAriaTableElement(parent)) {
+      return nodes.map((ch) => renderChild(ch, customOpts)).join("");
+    }
+    let acc = "";
+    for (let i = 0; i < nodes.length; i++) {
+      const ch = nodes[i];
+      const kind = isOrphanHtmlTableNode(ch) ? "sec" : isOrphanHtmlCellNode(ch) ? "cell" : isOrphanAriaRowNode(ch) ? "aria" : null;
+      if (!kind) {
+        acc += renderChild(ch, customOpts);
+        continue;
+      }
+      const pred = kind === "sec" ? isOrphanHtmlTableNode : kind === "cell" ? isOrphanHtmlCellNode : isOrphanAriaRowNode;
+      const run = [ch];
+      let j = i + 1;
+      while (j < nodes.length && (pred(nodes[j]) || nodes[j].nodeType === 3 && !nodes[j].textContent.trim())) run.push(nodes[j++]);
+      while (run.length > 0 && run[run.length - 1].nodeType === 3) run.pop();
+      if (kind === "cell" && run.filter(pred).length < 2) {
+        acc += run.map((n) => renderChild(n, customOpts)).join("");
+        i = j - 1;
+        continue;
+      }
+      const res = convertOrphanTableNodesToGfm(run, customOpts.baseUrl);
+      if (res?.oversized) {
+        if (oversizedRef) oversizedRef.oversized = res;
+      } else if (res?.gfm) acc += `
+${res.gfm}
+`;
+      else acc += run.map((n) => renderChild(n, customOpts)).join("");
+      i = j - 1;
+    }
+    return acc;
   }
   function parseHtmlTablesToMarkdown(rawHtml, fallbackBaseUrl = "") {
     if (!rawHtml || typeof rawHtml !== "string") return null;
@@ -4289,18 +4482,25 @@ ${inner.trim()}
       } catch (_) {
       }
     }
-    let html = rawHtml;
-    if (!/<table\b/i.test(html) && /<(?:tr|td|th)\b/i.test(html)) {
-      html = `<table><tbody>${html}</tbody></table>`;
-    }
-    if (!/<table\b/i.test(html)) return null;
+    const html = wrapOrphanTableHtml(rawHtml);
+    if (!/<table\b|role\s*=\s*["'](?:table|grid|treegrid|rowgroup|row)["']/i.test(html)) return null;
     try {
       const doc = new DOMParser().parseFromString(html, "text/html");
-      const topTables = Array.from(doc.body.querySelectorAll("table")).filter((t3) => !t3.parentElement?.closest("table"));
+      if (!doc?.body) return null;
+      wrapOrphanTableDomNodes(doc.body);
+      const isNestedTable = (el) => {
+        let cur = el.parentElement;
+        while (cur) {
+          if (cur.tagName?.toUpperCase?.() === "TABLE" || ARIA_TABLE_ROLES.has(getRole(cur))) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      };
+      const topTables = Array.from(doc.body.querySelectorAll('table, [role="table"], [role="grid"], [role="treegrid"]')).filter((t3) => !isNestedTable(t3));
       if (!topTables.length) return null;
       const chunks = [];
       for (const tbl of topTables) {
-        const res = convertHtmlTableElementToGfm(tbl, baseUrl);
+        const res = tbl.tagName.toUpperCase() === "TABLE" ? convertHtmlTableElementToGfm(tbl, baseUrl) : convertAriaTableElementToGfm(tbl, baseUrl);
         if (res?.oversized) return res;
         if (res?.gfm) chunks.push(res.gfm);
       }
@@ -4309,6 +4509,12 @@ ${inner.trim()}
     } catch (_) {
       return null;
     }
+  }
+
+  // src/content/editor/tables.js
+  var showToast = (...a) => hooks.showToast(...a);
+  function notifyOversizedTable(rowCount, colCount) {
+    showToast(t2("table.oversized", { rows: rowCount, cols: colCount, maxRows: WN_TABLE_MAX_ROWS, maxCols: WN_TABLE_MAX_COLS }));
   }
   function renderTableCellContent(cell, md) {
     const clean = String(md ?? "").replace(/\u200B/g, "").trim();
@@ -5966,6 +6172,734 @@ ${clipMd}` : clipMd;
     return { isSameVideoPageUrl, triggerVideoScreenshot, seekLockedOrBestVideo, handleTimestampLinkClick, applyPendingUrlTimestampSeek, cancelPendingAutoSeek };
   }
 
+  // src/content/editor/selection-ops.js
+  function serializeSelectionToMarkdown(nb, range) {
+    if (!range || range.collapsed) return "";
+    const allLines = Array.from(nb.children);
+    const startLine = range.startContainer === nb ? allLines[Math.min(range.startOffset, Math.max(0, allLines.length - 1))] || allLines[0] : getLineOfNode(nb, range.startContainer) || allLines[0];
+    const endLine = range.endContainer === nb ? allLines[Math.max(0, Math.min(range.endOffset - 1, allLines.length - 1))] || allLines[allLines.length - 1] : getLineOfNode(nb, range.endContainer) || allLines[allLines.length - 1];
+    const sIdx = allLines.indexOf(startLine);
+    const eIdx = allLines.indexOf(endLine);
+    if (sIdx < 0 || eIdx < 0) return serializeInlineNodes(range.cloneContents());
+    const getBlockPrefix = (lineEl) => {
+      const blk = lineEl.getAttribute("data-block") || "p";
+      const indent = "  ".repeat(Number(lineEl.getAttribute("data-indent") || 0));
+      if (/^h[1-6]$/.test(blk)) return `${"#".repeat(Number(blk[1]))} `;
+      if (blk === "quote") return "> ";
+      if (blk === "ul") return `${indent}- `;
+      if (blk === "ol") return `${indent}${lineEl.getAttribute("data-ol-num") || "1"}. `;
+      if (blk === "todo") return `${indent}- [${lineEl.getAttribute("data-checked") === "true" ? "x" : " "}] `;
+      return "";
+    };
+    const isAtLineStart = (lineEl, container, offset) => {
+      if (isAtomicBlock(lineEl) || container === nb) return true;
+      const root = lineEl.getAttribute("data-block") === "todo" ? lineEl.querySelector(".wn-todo-text") || lineEl : lineEl;
+      try {
+        const pre = document.createRange();
+        pre.selectNodeContents(root);
+        const sourcePrefix = root === lineEl ? lineEl.querySelector(":scope > .wn-block-prefix") : null;
+        if (sourcePrefix) pre.setStartAfter(sourcePrefix);
+        pre.setEnd(container, offset);
+        return pre.toString().replace(/\u200B/g, "").length === 0;
+      } catch (_) {
+        return false;
+      }
+    };
+    const isAtLineEnd = (lineEl, container, offset) => {
+      if (isAtomicBlock(lineEl) || container === nb) return true;
+      const root = lineEl.getAttribute("data-block") === "todo" ? lineEl.querySelector(".wn-todo-text") || lineEl : lineEl;
+      try {
+        const post = document.createRange();
+        post.selectNodeContents(root);
+        post.setStart(container, offset);
+        return post.toString().replace(/\u200B/g, "").length === 0;
+      } catch (_) {
+        return false;
+      }
+    };
+    if (sIdx === eIdx) {
+      if (isAtomicBlock(startLine)) {
+        if (startLine.getAttribute("data-block") === "table") {
+          const tblCell = (range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement)?.closest?.(".wn-tbl th, .wn-tbl td");
+          if (tblCell) return range.toString().replace(/\u200B/g, "");
+        }
+        return serializeLineToMarkdown(startLine);
+      }
+      const atStart = isAtLineStart(startLine, range.startContainer, range.startOffset);
+      const atEnd = isAtLineEnd(startLine, range.endContainer, range.endOffset);
+      const inner = serializeInlineNodes(range.cloneContents());
+      if (atStart && atEnd) {
+        if (startLine.getAttribute("data-block") === "caption") return `<small>${inner}</small>`;
+        return getBlockPrefix(startLine) + inner;
+      }
+      return inner;
+    }
+    const outLines = [];
+    for (let idx = sIdx; idx <= eIdx; idx++) {
+      const lineEl = allLines[idx];
+      if (isAtomicBlock(lineEl)) {
+        outLines.push(serializeLineToMarkdown(lineEl));
+        continue;
+      }
+      if (idx > sIdx && idx < eIdx) {
+        outLines.push(serializeLineToMarkdown(lineEl));
+        continue;
+      }
+      const root = lineEl.getAttribute("data-block") === "todo" ? lineEl.querySelector(".wn-todo-text") || lineEl : lineEl;
+      const subR = document.createRange();
+      subR.selectNodeContents(root);
+      if (idx === sIdx) {
+        try {
+          subR.setStart(range.startContainer, range.startOffset);
+        } catch (_) {
+        }
+        const inner = serializeInlineNodes(subR.cloneContents());
+        const atStart = isAtLineStart(lineEl, range.startContainer, range.startOffset);
+        outLines.push((atStart ? getBlockPrefix(lineEl) : "") + inner);
+      } else {
+        try {
+          subR.setEnd(range.endContainer, range.endOffset);
+        } catch (_) {
+        }
+        const inner = serializeInlineNodes(subR.cloneContents());
+        outLines.push(getBlockPrefix(lineEl) + inner);
+      }
+    }
+    return outLines.join("\n").replace(/\u00A0/g, " ");
+  }
+  function deleteNonCollapsedSelectionSafely(nb, range, ctx, { skipHistory = false, skipPersist = false } = {}) {
+    if (!range || range.collapsed) return false;
+    const {
+      pushHistory,
+      persist,
+      getShadowSelection: getShadowSelection2,
+      ensureTrailingEditableLine,
+      syncLastCaretFromSelection
+    } = ctx;
+    if (!skipHistory) pushHistory(true);
+    let startLine = range.startContainer === nb ? nb.children[Math.min(range.startOffset, Math.max(0, nb.children.length - 1))] || nb.firstElementChild : getLineOfNode(nb, range.startContainer);
+    let endLine = range.endContainer === nb ? nb.children[Math.max(0, Math.min(range.endOffset - 1, nb.children.length - 1))] || nb.lastElementChild : getLineOfNode(nb, range.endContainer);
+    if (!startLine || !endLine) {
+      nb.innerHTML = "";
+      const p = createLineElement("");
+      nb.appendChild(p);
+      placeCaretInside(p, false);
+      if (!skipPersist) persist(true);
+      return true;
+    }
+    const linesArr = Array.from(nb.children);
+    let sIdx = linesArr.indexOf(startLine);
+    let eIdx = linesArr.indexOf(endLine);
+    if (sIdx > eIdx) {
+      [sIdx, eIdx] = [eIdx, sIdx];
+      [startLine, endLine] = [endLine, startLine];
+    }
+    if (sIdx === eIdx) {
+      if (isAtomicBlock(startLine)) {
+        const nextTarget = startLine.nextElementSibling || startLine.previousElementSibling;
+        startLine.remove();
+        const fallback = ensureTrailingEditableLine();
+        const focusEl = nextTarget && nextTarget.parentNode === nb && !isAtomicBlock(nextTarget) ? nextTarget : fallback;
+        if (focusEl && !isAtomicBlock(focusEl)) placeCaretInside(focusEl, false);
+        if (!skipPersist) persist(true);
+        return true;
+      }
+      const blk = startLine.getAttribute("data-block") || "p";
+      const root = blk === "todo" ? startLine.querySelector(".wn-todo-text") || startLine : startLine;
+      const headR = document.createRange();
+      headR.selectNodeContents(root);
+      headR.setEnd(range.startContainer, range.startOffset);
+      const headFrag2 = headR.cloneContents();
+      const tailR = document.createRange();
+      tailR.selectNodeContents(root);
+      tailR.setStart(range.endContainer, range.endOffset);
+      const tailFrag2 = tailR.cloneContents();
+      const sel = getShadowSelection2();
+      root.innerHTML = "";
+      root.appendChild(headFrag2);
+      const marker2 = document.createTextNode("​");
+      root.appendChild(marker2);
+      root.appendChild(tailFrag2);
+      if (!root.textContent.replace(/\u200B/g, "") && !root.querySelector("img, .wn-lp-token")) {
+        root.innerHTML = "<br>";
+        placeCaretInside(root, false);
+      } else if (sel) {
+        const nr = document.createRange();
+        nr.setStart(marker2, 1);
+        nr.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nr);
+      }
+      if (!skipPersist) persist(true);
+      return true;
+    }
+    let headFrag = null;
+    if (!isAtomicBlock(startLine) && range.startContainer !== nb) {
+      const sBlk = startLine.getAttribute("data-block") || "p";
+      const sRoot = sBlk === "todo" ? startLine.querySelector(".wn-todo-text") || startLine : startLine;
+      if (sRoot.contains(range.startContainer)) {
+        const headR = document.createRange();
+        headR.selectNodeContents(sRoot);
+        headR.setEnd(range.startContainer, range.startOffset);
+        headFrag = headR.cloneContents();
+        headFrag.querySelectorAll?.(".wn-block-prefix").forEach((n) => n.remove());
+      }
+    }
+    let tailFrag = null;
+    if (!isAtomicBlock(endLine) && range.endContainer !== nb) {
+      const eBlk = endLine.getAttribute("data-block") || "p";
+      const eRoot = eBlk === "todo" ? endLine.querySelector(".wn-todo-text") || endLine : endLine;
+      if (eRoot.contains(range.endContainer)) {
+        const tailR = document.createRange();
+        tailR.selectNodeContents(eRoot);
+        tailR.setStart(range.endContainer, range.endOffset);
+        tailFrag = tailR.cloneContents();
+        tailFrag.querySelectorAll?.(".wn-block-prefix").forEach((n) => n.remove());
+      }
+    }
+    for (let k = eIdx; k > sIdx; k--) {
+      linesArr[k]?.remove();
+    }
+    const hasHead = !!(headFrag && (headFrag.textContent.replace(/\u200B/g, "") || headFrag.querySelector?.("img, .wn-lp-token")));
+    const hasTail = !!(tailFrag && (tailFrag.textContent.replace(/\u200B/g, "") || tailFrag.querySelector?.("img, .wn-lp-token")));
+    let anchorLine = startLine;
+    if (isAtomicBlock(startLine) || !hasHead && !hasTail && (startLine.getAttribute("data-block") || "p") !== "p") {
+      const pLine = createLineElement("");
+      startLine.replaceWith(pLine);
+      anchorLine = pLine;
+    }
+    const aBlk = anchorLine.getAttribute("data-block") || "p";
+    const aRoot = aBlk === "todo" ? anchorLine.querySelector(".wn-todo-text") || anchorLine : anchorLine;
+    aRoot.innerHTML = "";
+    if (hasHead) aRoot.appendChild(headFrag);
+    const marker = document.createTextNode("​");
+    aRoot.appendChild(marker);
+    if (hasTail) aRoot.appendChild(tailFrag);
+    if (!aRoot.textContent.replace(/\u200B/g, "") && !aRoot.querySelector("img, .wn-lp-token")) {
+      aRoot.innerHTML = "<br>";
+      placeCaretInside(aRoot, false);
+    } else {
+      const sel = getShadowSelection2();
+      if (sel) {
+        const nr = document.createRange();
+        nr.setStart(marker, 1);
+        nr.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nr);
+      }
+    }
+    ensureTrailingEditableLine();
+    renumberOrderedLists(nb);
+    syncLastCaretFromSelection();
+    if (!skipPersist) persist(true);
+    return true;
+  }
+  async function writePlainTextToClipboard(text, { shadowRoot = null, html = "" } = {}) {
+    if (typeof text !== "string" || !text.length) return false;
+    if (!html && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {
+      }
+    } else if (html && typeof navigator !== "undefined" && navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([text], { type: "text/plain" }), "text/html": new Blob([html], { type: "text/html" }) })]);
+        return true;
+      } catch (_) {
+      }
+    } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {
+      }
+    }
+    if (typeof document !== "undefined" && document.createElement && (shadowRoot || document.body)) {
+      const prevDocActive = document.activeElement;
+      const prevShActive = shadowRoot?.activeElement || null;
+      const shSel = shadowRoot?.getSelection?.() || null;
+      const savedRange = shSel && shSel.rangeCount > 0 ? shSel.getRangeAt(0).cloneRange?.() || shSel.getRangeAt(0) : null;
+      let ta = null, sawEv = false, wroteEv = false;
+      const onCopy = (ev) => {
+        sawEv = true;
+        if (ev.defaultPrevented) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.clipboardData?.setData("text/plain", text);
+        if (html) ev.clipboardData?.setData("text/html", html);
+        wroteEv = true;
+      };
+      try {
+        ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("aria-hidden", "true");
+        ta.style.cssText = "position:fixed;top:-9999px;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;";
+        (shadowRoot || document.body).appendChild(ta);
+        ta.addEventListener?.("copy", onCopy);
+        ta.focus({ preventScroll: true });
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        if (document.execCommand?.("copy") && (wroteEv || !sawEv)) return true;
+      } catch (_) {
+      } finally {
+        ta?.removeEventListener?.("copy", onCopy);
+        ta?.remove?.();
+        const restore = prevShActive && prevShActive !== ta && prevShActive.isConnected ? prevShActive : prevDocActive && prevDocActive !== ta && prevDocActive.isConnected ? prevDocActive : null;
+        if (restore && typeof restore.focus === "function") {
+          try {
+            restore.focus({ preventScroll: true });
+          } catch (_) {
+          }
+        }
+        if (savedRange && shSel) {
+          try {
+            shSel.removeAllRanges();
+            shSel.addRange(savedRange);
+          } catch (_) {
+          }
+        }
+      }
+    }
+    if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+      try {
+        return !!(await chrome.runtime.sendMessage({ action: "WRITE_CLIPBOARD_OFFSCREEN", text, html }))?.ok;
+      } catch (_) {
+      }
+    }
+    return false;
+  }
+  function getFullNoteMarkdownForCopy(nb) {
+    if (!nb) return "";
+    let md = serializeEditorToMarkdown(nb);
+    if (!md.trim()) return "";
+    const ch = nb.children;
+    if (ch && ch.length >= 2 && isAtomicBlock(ch[ch.length - 2]) && !serializeLineToMarkdown(ch[ch.length - 1]) && md.endsWith("\n")) {
+      md = md.slice(0, -1);
+    }
+    return md;
+  }
+  function createAllNoteSelectionState(nb, getShadowSelection2) {
+    let active = false;
+    let snap = null;
+    const clear = () => {
+      active = false;
+      snap = null;
+    };
+    const readSnap = (sel) => {
+      if (!sel || sel.rangeCount === 0) return null;
+      const r = sel.getRangeAt(0);
+      return { sc: r.startContainer, so: r.startOffset, ec: r.endContainer, eo: r.endOffset };
+    };
+    return {
+      isActive: () => active,
+      clear,
+      activate() {
+        active = getFullNoteMarkdownForCopy(nb).length > 0;
+        const sel = getShadowSelection2?.();
+        if (sel) {
+          const rAll = document.createRange();
+          rAll.selectNodeContents(nb);
+          sel.removeAllRanges();
+          sel.addRange(rAll);
+          if (sel.isCollapsed) {
+            const editableLines = Array.from(nb.children).filter(
+              (ch) => !isAtomicBlock(ch) && (ch.textContent.replace(/\u200B/g, "").length > 0 || ch.querySelector?.(".wn-lp-token"))
+            );
+            if (editableLines.length > 0) {
+              const firstEd = editableLines[0];
+              const lastEd = editableLines[editableLines.length - 1];
+              const rVis = document.createRange();
+              rVis.setStart(firstEd, 0);
+              rVis.setEnd(lastEd, lastEd.childNodes.length);
+              sel.removeAllRanges();
+              sel.addRange(rVis);
+            }
+          }
+          snap = readSnap(sel);
+        } else {
+          snap = null;
+        }
+      },
+      syncOnSelectionChange() {
+        if (!active) return false;
+        const cur = readSnap(getShadowSelection2?.());
+        if (!snap) {
+          if (!cur) return true;
+          clear();
+          return false;
+        }
+        if (cur && cur.sc === snap.sc && cur.so === snap.so && cur.ec === snap.ec && cur.eo === snap.eo) {
+          return true;
+        }
+        clear();
+        return false;
+      },
+      clearAllContent(ctx, { skipHistory = false, skipPersist = false } = {}) {
+        if (!skipHistory) ctx.pushHistory?.(true);
+        nb.innerHTML = "";
+        const pLine = createLineElement("");
+        nb.appendChild(pLine);
+        clear();
+        placeCaretInside(pLine, false);
+        ctx.ensureTrailingEditableLine?.();
+        ctx.syncLastCaretFromSelection?.();
+        if (!skipPersist) ctx.persist?.(true);
+      }
+    };
+  }
+  function resolveEditorCopyPayload(nb, {
+    allSel,
+    activeCell,
+    range,
+    serializeTableBlockToMarkdown: serializeTableBlockToMarkdown2,
+    serializeTableBlockToHtml: serializeTableBlockToHtml2,
+    serializeImageItemMarkdown: serializeImageItemMarkdown2
+  }) {
+    if (allSel?.isActive?.()) {
+      const md = getFullNoteMarkdownForCopy(nb);
+      return md ? { kind: "all", md, html: "" } : null;
+    }
+    if (activeCell && range && activeCell.contains?.(range.commonAncestorContainer)) {
+      const txt = range.toString().replace(/\u200B/g, "");
+      return txt ? { kind: "cell", md: txt, html: "" } : null;
+    }
+    const selImg = nb.querySelector?.(".wn-img-item.is-selected") || nb.querySelector?.(".wn-img-block.is-selected");
+    if (!range && selImg) {
+      const targetItem = selImg.classList.contains("wn-img-item") ? selImg : selImg.querySelector?.(".wn-img-item") || selImg;
+      const md = targetItem.classList.contains("wn-img-item") ? serializeImageItemMarkdown2(targetItem, true) : serializeLineToMarkdown(selImg);
+      const src = targetItem.getAttribute?.("data-src") || "";
+      return md ? { kind: "image", targetItem, md, html: src ? `<img src="${src}">` : "" } : null;
+    }
+    const selTbl = nb.querySelector?.(".wn-table-block.is-selected");
+    if (!range && selTbl) {
+      const md = serializeTableBlockToMarkdown2(selTbl);
+      const html = serializeTableBlockToHtml2(selTbl);
+      return md ? { kind: "table", tblBlock: selTbl, md, html } : null;
+    }
+    if (range) {
+      const md = serializeSelectionToMarkdown(nb, range);
+      return md ? { kind: "range", md, html: "" } : null;
+    }
+    return null;
+  }
+  function scheduleShadowClipboardKeydownFallback(e, {
+    st,
+    shActive,
+    inShadowHost,
+    getShadowSelection: getShadowSelection2,
+    readRawClipboardPayload,
+    insertPlainTextIntoControl
+  }) {
+    if (!inShadowHost || !shActive) return;
+    const isTextCtrl = shActive.tagName === "INPUT" || shActive.tagName === "TEXTAREA";
+    const inShadowEditable = !!(shActive.isContentEditable || isTextCtrl);
+    if (!inShadowEditable) return;
+    const kLow = normalizeShortcutKey(e);
+    const mod = !!(e.ctrlKey || e.metaKey) && !e.altKey;
+    const isModV = mod && kLow === "v";
+    const isShiftIns = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Insert";
+    const isModC = mod && !e.shiftKey && kLow === "c";
+    const isModX = mod && !e.shiftKey && kLow === "x";
+    const readonlyCtrl = isTextCtrl && (shActive.readOnly || shActive.disabled);
+    const noteEl = shActive.closest ? shActive.closest(".webnote-sticky") : null;
+    const cellSnap = shActive.closest ? shActive.closest(".wn-tbl th, .wn-tbl td") : null;
+    const sel = getShadowSelection2?.();
+    const rangeSnap = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).cloneRange() : null;
+    if ((isModV || isShiftIns) && !readonlyCtrl) {
+      const seqSnap = st.lastShadowPasteSeq;
+      const plainOnly = !!(isModV && e.shiftKey);
+      setTimeout(async () => {
+        if (st.lastShadowPasteSeq !== seqSnap || !shActive.isConnected) return;
+        if (isTextCtrl) {
+          const payload = await readRawClipboardPayload();
+          if (payload?.plain) insertPlainTextIntoControl(shActive, payload.plain);
+        } else if (typeof noteEl?._wnPasteFromClipboard === "function") {
+          await noteEl._wnPasteFromClipboard({ plainOnly, targetRange: rangeSnap, targetCell: cellSnap });
+        }
+      }, 25);
+    } else if (isModC) {
+      const seqSnap = st.lastShadowCopySeq;
+      setTimeout(async () => {
+        if (st.lastShadowCopySeq !== seqSnap || !shActive.isConnected) return;
+        if (isTextCtrl) {
+          const start = shActive.selectionStart ?? 0;
+          const end = shActive.selectionEnd ?? 0;
+          if (end > start) await writePlainTextToClipboard(shActive.value.slice(start, end), { shadowRoot: st?.shadow });
+        } else if (typeof noteEl?._wnCopySelection === "function") {
+          await noteEl._wnCopySelection({ targetRange: rangeSnap, targetCell: cellSnap });
+        }
+      }, 25);
+    } else if (isModX && !readonlyCtrl) {
+      const seqSnap = st.lastShadowCutSeq;
+      setTimeout(async () => {
+        if (st.lastShadowCutSeq !== seqSnap || !shActive.isConnected) return;
+        if (isTextCtrl) {
+          const start = shActive.selectionStart ?? 0;
+          const end = shActive.selectionEnd ?? 0;
+          if (end > start && await writePlainTextToClipboard(shActive.value.slice(start, end), { shadowRoot: st?.shadow })) {
+            shActive.setRangeText?.("", start, end, "start");
+            shActive.dispatchEvent?.(new Event("input", { bubbles: true }));
+          }
+        } else if (typeof noteEl?._wnCutSelection === "function") {
+          await noteEl._wnCutSelection({ targetRange: rangeSnap, targetCell: cellSnap });
+        }
+      }, 25);
+    }
+  }
+
+  // src/content/editor/table-actions.js
+  function getCtxTableCellCoords(cellEl) {
+    const tblBlock = cellEl?.closest?.(".wn-table-block");
+    const tr = cellEl?.closest?.("tr");
+    if (!tblBlock || !tr) return null;
+    const isHeader = cellEl.tagName === "TH" || !!tr.closest("thead");
+    const colIdx = Array.prototype.indexOf.call(tr.children, cellEl);
+    const bodyRows = Array.from(tblBlock.querySelectorAll("tbody tr"));
+    const rowIdx = isHeader ? -1 : bodyRows.indexOf(tr);
+    const colCount = Math.max(1, tblBlock.querySelectorAll("thead tr th").length);
+    return { tblBlock, tr, isHeader, rowIdx, colIdx, bodyRows, colCount };
+  }
+  function makeCtxTableCell(tagName, align = "left", mdVal = "") {
+    const cell = document.createElement(tagName);
+    cell.setAttribute("contenteditable", "true");
+    cell.setAttribute("spellcheck", "false");
+    cell.setAttribute("data-align", align || "left");
+    renderTableCellContent(cell, mdVal);
+    return cell;
+  }
+  function insertTableRowAt(cellEl, position, ctx) {
+    const info = getCtxTableCellCoords(cellEl);
+    if (!info) return;
+    const { tblBlock, tr, isHeader, colIdx, colCount } = info;
+    const aligns = getTableAlignsArray(tblBlock, colCount);
+    const tbody = tblBlock.querySelector("tbody");
+    if (!tbody) return;
+    ctx.pushHistory(true);
+    const newTr = document.createElement("tr");
+    for (let i = 0; i < colCount; i++) newTr.appendChild(makeCtxTableCell("td", aligns[i], ""));
+    if (isHeader || position === "below") {
+      if (isHeader) tbody.prepend(newTr);
+      else tr.after(newTr);
+    } else {
+      tr.before(newTr);
+    }
+    const target = newTr.children[Math.max(0, Math.min(colIdx, colCount - 1))];
+    requestAnimationFrame(() => syncTableHandles(tblBlock));
+    if (target) ctx.focusTableCell(target, false);
+    ctx.persist(true);
+  }
+  function moveTableRow(cellEl, dir, ctx) {
+    const info = getCtxTableCellCoords(cellEl);
+    if (!info || info.isHeader) return;
+    const { tblBlock, tr, rowIdx, colIdx, bodyRows } = info;
+    const targetIdx = rowIdx + dir;
+    if (targetIdx < 0 || targetIdx >= bodyRows.length) return;
+    ctx.pushHistory(true);
+    if (dir < 0) bodyRows[targetIdx].before(tr);
+    else bodyRows[targetIdx].after(tr);
+    requestAnimationFrame(() => syncTableHandles(tblBlock));
+    const focusCell = tr.children[Math.max(0, colIdx)];
+    if (focusCell) ctx.focusTableCell(focusCell, true);
+    ctx.persist(true);
+  }
+  function moveTableRowTo(tblBlock, fromIdx, toIdx, ctx) {
+    const bodyRows = Array.from(tblBlock?.querySelectorAll("tbody tr") || []);
+    if (fromIdx < 0 || fromIdx >= bodyRows.length || toIdx < 0 || toIdx >= bodyRows.length || fromIdx === toIdx) return;
+    const moving = bodyRows[fromIdx];
+    const ref = bodyRows[toIdx];
+    ctx.pushHistory(true);
+    if (toIdx < fromIdx) ref.before(moving);
+    else ref.after(moving);
+    requestAnimationFrame(() => syncTableHandles(tblBlock));
+    const focusCell = moving.children[0];
+    if (focusCell) ctx.focusTableCell(focusCell, true);
+    ctx.persist(true);
+  }
+  function duplicateTableRow(cellEl, ctx) {
+    const info = getCtxTableCellCoords(cellEl);
+    if (!info || info.isHeader) return;
+    const { tblBlock, tr, colIdx, colCount } = info;
+    const aligns = getTableAlignsArray(tblBlock, colCount);
+    ctx.pushHistory(true);
+    const newTr = document.createElement("tr");
+    Array.from(tr.children).forEach((c, i) => {
+      newTr.appendChild(makeCtxTableCell("td", aligns[i] || "left", readTableCellMd(c)));
+    });
+    tr.after(newTr);
+    requestAnimationFrame(() => syncTableHandles(tblBlock));
+    const target = newTr.children[Math.max(0, Math.min(colIdx, colCount - 1))];
+    if (target) ctx.focusTableCell(target, true);
+    ctx.persist(true);
+  }
+  function deleteTableRow(cellEl, ctx) {
+    const info = getCtxTableCellCoords(cellEl);
+    if (!info || info.isHeader || info.bodyRows.length <= 1) return;
+    const { tblBlock, tr, rowIdx, colIdx, bodyRows } = info;
+    ctx.pushHistory(true);
+    const nextRow = bodyRows[rowIdx + 1] || bodyRows[rowIdx - 1];
+    tr.remove();
+    requestAnimationFrame(() => syncTableHandles(tblBlock));
+    const target = nextRow?.children?.[Math.max(0, colIdx)];
+    if (target) ctx.focusTableCell(target, true);
+    ctx.persist(true);
+  }
+  function insertTableColAt(cellEl, side, ctx) {
+    const info = getCtxTableCellCoords(cellEl);
+    if (!info) return;
+    const { tblBlock, rowIdx, colIdx, colCount } = info;
+    const at = side === "left" ? colIdx : colIdx + 1;
+    const aligns = getTableAlignsArray(tblBlock, colCount);
+    aligns.splice(at, 0, "left");
+    ctx.pushHistory(true);
+    tblBlock.setAttribute("data-aligns", JSON.stringify(aligns));
+    const hTr = tblBlock.querySelector("thead tr");
+    const newTh = makeCtxTableCell("th", "left", "");
+    if (hTr) {
+      if (at >= hTr.children.length) hTr.appendChild(newTh);
+      else hTr.children[at].before(newTh);
+    }
+    tblBlock.querySelectorAll("tbody tr").forEach((r) => {
+      const newTd = makeCtxTableCell("td", "left", "");
+      if (at >= r.children.length) r.appendChild(newTd);
+      else r.children[at].before(newTd);
+    });
+    requestAnimationFrame(() => syncTableHandles(tblBlock));
+    const targetRow = rowIdx < 0 ? hTr : tblBlock.querySelectorAll("tbody tr")[rowIdx];
+    const target = targetRow?.children?.[at] || newTh;
+    if (target) ctx.focusTableCell(target, true);
+    ctx.persist(true);
+  }
+  function moveTableCol(cellEl, dir, ctx) {
+    const info = getCtxTableCellCoords(cellEl);
+    if (!info) return;
+    const { tblBlock, rowIdx, colIdx, colCount } = info;
+    const targetIdx = colIdx + dir;
+    if (targetIdx < 0 || targetIdx >= colCount) return;
+    const aligns = getTableAlignsArray(tblBlock, colCount);
+    [aligns[colIdx], aligns[targetIdx]] = [aligns[targetIdx], aligns[colIdx]];
+    ctx.pushHistory(true);
+    tblBlock.setAttribute("data-aligns", JSON.stringify(aligns));
+    tblBlock.querySelectorAll("tr").forEach((tr) => {
+      const cells = tr.children;
+      if (colIdx >= cells.length || targetIdx >= cells.length) return;
+      const moving = cells[colIdx];
+      const ref = cells[targetIdx];
+      if (dir < 0) ref.before(moving);
+      else ref.after(moving);
+    });
+    requestAnimationFrame(() => syncTableHandles(tblBlock));
+    const targetTr = rowIdx < 0 ? tblBlock.querySelector("thead tr") : tblBlock.querySelectorAll("tbody tr")[rowIdx];
+    const focusCell = targetTr?.children?.[targetIdx];
+    if (focusCell) ctx.focusTableCell(focusCell, true);
+    ctx.persist(true);
+  }
+  function moveTableColTo(tblBlock, fromIdx, toIdx, ctx) {
+    const hTr = tblBlock?.querySelector("thead tr");
+    const colCount = hTr ? hTr.children.length : 0;
+    if (fromIdx < 0 || fromIdx >= colCount || toIdx < 0 || toIdx >= colCount || fromIdx === toIdx) return;
+    const aligns = getTableAlignsArray(tblBlock, colCount);
+    const [movedAlign] = aligns.splice(fromIdx, 1);
+    aligns.splice(toIdx, 0, movedAlign);
+    ctx.pushHistory(true);
+    tblBlock.setAttribute("data-aligns", JSON.stringify(aligns));
+    tblBlock.querySelectorAll("tr").forEach((tr) => {
+      const cells = tr.children;
+      if (fromIdx >= cells.length || toIdx >= cells.length) return;
+      const moving = cells[fromIdx];
+      const ref = cells[toIdx];
+      if (toIdx < fromIdx) ref.before(moving);
+      else ref.after(moving);
+    });
+    requestAnimationFrame(() => syncTableHandles(tblBlock));
+    const focusCell = tblBlock.querySelectorAll("thead tr th")[toIdx];
+    if (focusCell) ctx.focusTableCell(focusCell, true);
+    ctx.persist(true);
+  }
+  function setTableColAlign(cellEl, align, ctx) {
+    const info = getCtxTableCellCoords(cellEl);
+    if (!info) return;
+    const { tblBlock, colIdx, colCount } = info;
+    const aligns = getTableAlignsArray(tblBlock, colCount);
+    aligns[colIdx] = align;
+    ctx.pushHistory(true);
+    tblBlock.setAttribute("data-aligns", JSON.stringify(aligns));
+    tblBlock.querySelectorAll("tr").forEach((tr) => {
+      const c = tr.children[colIdx];
+      if (c) c.setAttribute("data-align", align);
+    });
+    ctx.persist(true);
+  }
+  function duplicateTableCol(cellEl, ctx) {
+    const info = getCtxTableCellCoords(cellEl);
+    if (!info) return;
+    const { tblBlock, rowIdx, colIdx, colCount } = info;
+    const aligns = getTableAlignsArray(tblBlock, colCount);
+    const colAlign = aligns[colIdx] || "left";
+    aligns.splice(colIdx + 1, 0, colAlign);
+    ctx.pushHistory(true);
+    tblBlock.setAttribute("data-aligns", JSON.stringify(aligns));
+    const hTr = tblBlock.querySelector("thead tr");
+    if (hTr && hTr.children[colIdx]) {
+      const hVal = readTableCellMd(hTr.children[colIdx]);
+      hTr.children[colIdx].after(makeCtxTableCell("th", colAlign, hVal));
+    }
+    tblBlock.querySelectorAll("tbody tr").forEach((r) => {
+      if (r.children[colIdx]) {
+        r.children[colIdx].after(makeCtxTableCell("td", colAlign, readTableCellMd(r.children[colIdx])));
+      }
+    });
+    requestAnimationFrame(() => syncTableHandles(tblBlock));
+    const targetTr = rowIdx < 0 ? hTr : tblBlock.querySelectorAll("tbody tr")[rowIdx];
+    const focusCell = targetTr?.children?.[colIdx + 1];
+    if (focusCell) ctx.focusTableCell(focusCell, true);
+    ctx.persist(true);
+  }
+  function deleteTableCol(cellEl, ctx) {
+    const info = getCtxTableCellCoords(cellEl);
+    if (!info || info.colCount <= 1) return;
+    const { tblBlock, rowIdx, colIdx, colCount } = info;
+    const aligns = getTableAlignsArray(tblBlock, colCount);
+    aligns.splice(colIdx, 1);
+    ctx.pushHistory(true);
+    tblBlock.setAttribute("data-aligns", JSON.stringify(aligns));
+    tblBlock.querySelectorAll("tr").forEach((r) => {
+      if (r.children[colIdx]) r.children[colIdx].remove();
+    });
+    requestAnimationFrame(() => syncTableHandles(tblBlock));
+    const nextCol = Math.min(colIdx, colCount - 2);
+    const targetTr = rowIdx < 0 ? tblBlock.querySelector("thead tr") : tblBlock.querySelectorAll("tbody tr")[rowIdx];
+    const focusCell = targetTr?.children?.[nextCol];
+    if (focusCell) ctx.focusTableCell(focusCell, true);
+    ctx.persist(true);
+  }
+  function sortTableByCol(cellEl, dir, ctx) {
+    const info = getCtxTableCellCoords(cellEl);
+    if (!info || info.bodyRows.length < 2) return;
+    const { tblBlock, colIdx, bodyRows } = info;
+    const tbody = tblBlock.querySelector("tbody");
+    if (!tbody) return;
+    ctx.pushHistory(true);
+    const sorted = [...bodyRows].sort((trA, trB) => {
+      const a = readTableCellMd(trA.children[colIdx]);
+      const b = readTableCellMd(trB.children[colIdx]);
+      const aTrim = a.trim();
+      const bTrim = b.trim();
+      if (!aTrim && !bTrim) return 0;
+      if (!aTrim) return 1;
+      if (!bTrim) return -1;
+      const numRe = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+      if (numRe.test(aTrim) && numRe.test(bTrim)) {
+        const diff = Number(aTrim) - Number(bTrim);
+        if (diff !== 0) return diff * dir;
+      }
+      return a.localeCompare(b, "zh-Hans-CN", { numeric: true, sensitivity: "base" }) * dir;
+    });
+    sorted.forEach((tr) => tbody.appendChild(tr));
+    requestAnimationFrame(() => syncTableHandles(tblBlock));
+    ctx.persist(true);
+  }
+
   // src/content/editor/context-menu.js
   function createContextMenuModule(deps) {
     const {
@@ -5974,16 +6908,24 @@ ${clipMd}` : clipMd;
       closeDropdowns,
       compressImageBlob,
       getShadowSelection: getShadowSelection2,
+      insertPlainTextIntoControl,
+      readRawClipboardPayload,
       showToast: showToast2
     } = deps;
-    function toggleInlineToken(nb, kind, persist, savedRange = null) {
+    function isSingleEditableLineRange(nb, range) {
+      if (!range || range.startContainer === nb || range.endContainer === nb || range.commonAncestorContainer === nb || !nb.contains(range.commonAncestorContainer)) return false;
+      const sLine = getLineOfNode(nb, range.startContainer);
+      return !!(sLine && sLine === getLineOfNode(nb, range.endContainer) && !isAtomicBlock(sLine));
+    }
+    function toggleInlineToken(nb, kind, persist, savedRange = null, pushHistory = null) {
       const spec = TOKEN_SPEC[kind];
-      if (!spec) return;
+      if (!spec) return false;
       const sel = getShadowSelection2();
       const range = savedRange || (sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null);
-      if (!range || !nb.contains(range.commonAncestorContainer) && nb !== range.commonAncestorContainer) return;
+      if (!isSingleEditableLineRange(nb, range)) return false;
       const curTok = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.(".wn-lp-token");
       if (curTok && curTok.getAttribute("data-kind") === kind) {
+        pushHistory?.(true);
         const inner = (curTok.querySelector(".wn-tok-body")?.textContent || curTok.textContent || "").replace(/\u200B/g, "");
         const tn = document.createTextNode(inner);
         curTok.replaceWith(tn);
@@ -5995,8 +6937,9 @@ ${clipMd}` : clipMd;
           sel.addRange(r);
         }
         persist();
-        return;
+        return true;
       }
+      pushHistory?.(true);
       const selectedText = range.toString().replace(/\u200B/g, "");
       if (selectedText) {
         range.deleteContents();
@@ -6017,284 +6960,53 @@ ${clipMd}` : clipMd;
         placeCaretInside(tok.querySelector(".wn-tok-body"), true);
       }
       persist();
+      return true;
     }
-    function clearSelectionInEditor(nb, persist, savedRange = null) {
+    function clearSelectionInEditor(nb, persist, savedRange = null, pushHistory = null) {
       const sel = getShadowSelection2();
       const range = savedRange || (sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null);
-      if (!range) return;
+      if (!range) return false;
       const curTok = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.(".wn-lp-token");
-      if (curTok && range.collapsed) {
+      if (curTok && !curTok.closest(".wn-table-block, .wn-code-block, .wn-img-block") && (range.collapsed || curTok.contains(range.endContainer))) {
+        pushHistory?.(true);
         unwrapInlineToken(curTok, false, persist);
-        return;
-      }
-      if (curTok && !range.collapsed && curTok.contains(range.endContainer)) {
-        unwrapInlineToken(curTok, false, persist);
-        return;
+        return true;
       }
       if (!range.collapsed) {
-        const plain = range.toString().replace(/\u200B/g, "").replace(/(\*\*|~~|==|`|%%|\$|\*)/g, "");
-        range.deleteContents();
-        const tn = document.createTextNode(plain);
-        range.insertNode(tn);
-        if (sel) {
-          const nr = document.createRange();
-          nr.setStartAfter(tn);
-          nr.collapse(true);
-          sel.removeAllRanges();
-          sel.addRange(nr);
+        if (isSingleEditableLineRange(nb, range)) {
+          pushHistory?.(true);
+          const plain = range.toString().replace(/\u200B/g, "").replace(/(\*\*|~~|==|`|%%|\$|\*)/g, "");
+          range.deleteContents();
+          const tn = document.createTextNode(plain);
+          range.insertNode(tn);
+          if (sel) {
+            const nr = document.createRange();
+            nr.setStartAfter(tn);
+            nr.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(nr);
+          }
+          persist(true);
+          return true;
         }
+        const allLines = Array.from(nb.children);
+        const sLine = range.startContainer === nb ? allLines[Math.min(range.startOffset, Math.max(0, allLines.length - 1))] : getLineOfNode(nb, range.startContainer);
+        const eLine = range.endContainer === nb ? allLines[Math.max(0, Math.min(range.endOffset - 1, allLines.length - 1))] : getLineOfNode(nb, range.endContainer);
+        const sIdx = Math.max(0, allLines.indexOf(sLine));
+        const eIdx = eLine ? allLines.indexOf(eLine) : allLines.length - 1;
+        const toks = [];
+        for (let i = Math.min(sIdx, eIdx); i <= Math.max(sIdx, eIdx); i++) {
+          const ln = allLines[i];
+          if (ln && !isAtomicBlock(ln)) toks.push(...ln.querySelectorAll(".wn-lp-token"));
+        }
+        if (!toks.length) return false;
+        pushHistory?.(true);
+        toks.forEach((tok) => unwrapInlineToken(tok, false, () => {
+        }));
         persist(true);
+        return true;
       }
-    }
-    function getCtxTableCellCoords(cellEl) {
-      const tblBlock = cellEl?.closest?.(".wn-table-block");
-      const tr = cellEl?.closest?.("tr");
-      if (!tblBlock || !tr) return null;
-      const isHeader = cellEl.tagName === "TH" || !!tr.closest("thead");
-      const colIdx = Array.prototype.indexOf.call(tr.children, cellEl);
-      const bodyRows = Array.from(tblBlock.querySelectorAll("tbody tr"));
-      const rowIdx = isHeader ? -1 : bodyRows.indexOf(tr);
-      const colCount = Math.max(1, tblBlock.querySelectorAll("thead tr th").length);
-      return { tblBlock, tr, isHeader, rowIdx, colIdx, bodyRows, colCount };
-    }
-    function makeCtxTableCell(tagName, align = "left", mdVal = "") {
-      const cell = document.createElement(tagName);
-      cell.setAttribute("contenteditable", "true");
-      cell.setAttribute("spellcheck", "false");
-      cell.setAttribute("data-align", align || "left");
-      renderTableCellContent(cell, mdVal);
-      return cell;
-    }
-    function insertTableRowAt(cellEl, position, ctx) {
-      const info = getCtxTableCellCoords(cellEl);
-      if (!info) return;
-      const { tblBlock, tr, isHeader, colIdx, colCount } = info;
-      const aligns = getTableAlignsArray(tblBlock, colCount);
-      const tbody = tblBlock.querySelector("tbody");
-      if (!tbody) return;
-      ctx.pushHistory(true);
-      const newTr = document.createElement("tr");
-      for (let i = 0; i < colCount; i++) newTr.appendChild(makeCtxTableCell("td", aligns[i], ""));
-      if (isHeader || position === "below") {
-        if (isHeader) tbody.prepend(newTr);
-        else tr.after(newTr);
-      } else {
-        tr.before(newTr);
-      }
-      const target = newTr.children[Math.max(0, Math.min(colIdx, colCount - 1))];
-      requestAnimationFrame(() => syncTableHandles(tblBlock));
-      if (target) ctx.focusTableCell(target, false);
-      ctx.persist(true);
-    }
-    function moveTableRow(cellEl, dir, ctx) {
-      const info = getCtxTableCellCoords(cellEl);
-      if (!info || info.isHeader) return;
-      const { tblBlock, tr, rowIdx, colIdx, bodyRows } = info;
-      const targetIdx = rowIdx + dir;
-      if (targetIdx < 0 || targetIdx >= bodyRows.length) return;
-      ctx.pushHistory(true);
-      if (dir < 0) bodyRows[targetIdx].before(tr);
-      else bodyRows[targetIdx].after(tr);
-      requestAnimationFrame(() => syncTableHandles(tblBlock));
-      const focusCell = tr.children[Math.max(0, colIdx)];
-      if (focusCell) ctx.focusTableCell(focusCell, true);
-      ctx.persist(true);
-    }
-    function moveTableRowTo(tblBlock, fromIdx, toIdx, ctx) {
-      const bodyRows = Array.from(tblBlock?.querySelectorAll("tbody tr") || []);
-      if (fromIdx < 0 || fromIdx >= bodyRows.length || toIdx < 0 || toIdx >= bodyRows.length || fromIdx === toIdx) return;
-      const moving = bodyRows[fromIdx];
-      const ref = bodyRows[toIdx];
-      ctx.pushHistory(true);
-      if (toIdx < fromIdx) ref.before(moving);
-      else ref.after(moving);
-      requestAnimationFrame(() => syncTableHandles(tblBlock));
-      const focusCell = moving.children[0];
-      if (focusCell) ctx.focusTableCell(focusCell, true);
-      ctx.persist(true);
-    }
-    function duplicateTableRow(cellEl, ctx) {
-      const info = getCtxTableCellCoords(cellEl);
-      if (!info || info.isHeader) return;
-      const { tblBlock, tr, colIdx, colCount } = info;
-      const aligns = getTableAlignsArray(tblBlock, colCount);
-      ctx.pushHistory(true);
-      const newTr = document.createElement("tr");
-      Array.from(tr.children).forEach((c, i) => {
-        newTr.appendChild(makeCtxTableCell("td", aligns[i] || "left", readTableCellMd(c)));
-      });
-      tr.after(newTr);
-      requestAnimationFrame(() => syncTableHandles(tblBlock));
-      const target = newTr.children[Math.max(0, Math.min(colIdx, colCount - 1))];
-      if (target) ctx.focusTableCell(target, true);
-      ctx.persist(true);
-    }
-    function deleteTableRow(cellEl, ctx) {
-      const info = getCtxTableCellCoords(cellEl);
-      if (!info || info.isHeader || info.bodyRows.length <= 1) return;
-      const { tblBlock, tr, rowIdx, colIdx, bodyRows } = info;
-      ctx.pushHistory(true);
-      const nextRow = bodyRows[rowIdx + 1] || bodyRows[rowIdx - 1];
-      tr.remove();
-      requestAnimationFrame(() => syncTableHandles(tblBlock));
-      const target = nextRow?.children?.[Math.max(0, colIdx)];
-      if (target) ctx.focusTableCell(target, true);
-      ctx.persist(true);
-    }
-    function insertTableColAt(cellEl, side, ctx) {
-      const info = getCtxTableCellCoords(cellEl);
-      if (!info) return;
-      const { tblBlock, rowIdx, colIdx, colCount } = info;
-      const at = side === "left" ? colIdx : colIdx + 1;
-      const aligns = getTableAlignsArray(tblBlock, colCount);
-      aligns.splice(at, 0, "left");
-      ctx.pushHistory(true);
-      tblBlock.setAttribute("data-aligns", JSON.stringify(aligns));
-      const hTr = tblBlock.querySelector("thead tr");
-      const newTh = makeCtxTableCell("th", "left", "");
-      if (hTr) {
-        if (at >= hTr.children.length) hTr.appendChild(newTh);
-        else hTr.children[at].before(newTh);
-      }
-      tblBlock.querySelectorAll("tbody tr").forEach((r) => {
-        const newTd = makeCtxTableCell("td", "left", "");
-        if (at >= r.children.length) r.appendChild(newTd);
-        else r.children[at].before(newTd);
-      });
-      requestAnimationFrame(() => syncTableHandles(tblBlock));
-      const targetRow = rowIdx < 0 ? hTr : tblBlock.querySelectorAll("tbody tr")[rowIdx];
-      const target = targetRow?.children?.[at] || newTh;
-      if (target) ctx.focusTableCell(target, true);
-      ctx.persist(true);
-    }
-    function moveTableCol(cellEl, dir, ctx) {
-      const info = getCtxTableCellCoords(cellEl);
-      if (!info) return;
-      const { tblBlock, rowIdx, colIdx, colCount } = info;
-      const targetIdx = colIdx + dir;
-      if (targetIdx < 0 || targetIdx >= colCount) return;
-      const aligns = getTableAlignsArray(tblBlock, colCount);
-      [aligns[colIdx], aligns[targetIdx]] = [aligns[targetIdx], aligns[colIdx]];
-      ctx.pushHistory(true);
-      tblBlock.setAttribute("data-aligns", JSON.stringify(aligns));
-      tblBlock.querySelectorAll("tr").forEach((tr) => {
-        const cells = tr.children;
-        if (colIdx >= cells.length || targetIdx >= cells.length) return;
-        const moving = cells[colIdx];
-        const ref = cells[targetIdx];
-        if (dir < 0) ref.before(moving);
-        else ref.after(moving);
-      });
-      requestAnimationFrame(() => syncTableHandles(tblBlock));
-      const targetTr = rowIdx < 0 ? tblBlock.querySelector("thead tr") : tblBlock.querySelectorAll("tbody tr")[rowIdx];
-      const focusCell = targetTr?.children?.[targetIdx];
-      if (focusCell) ctx.focusTableCell(focusCell, true);
-      ctx.persist(true);
-    }
-    function moveTableColTo(tblBlock, fromIdx, toIdx, ctx) {
-      const hTr = tblBlock?.querySelector("thead tr");
-      const colCount = hTr ? hTr.children.length : 0;
-      if (fromIdx < 0 || fromIdx >= colCount || toIdx < 0 || toIdx >= colCount || fromIdx === toIdx) return;
-      const aligns = getTableAlignsArray(tblBlock, colCount);
-      const [movedAlign] = aligns.splice(fromIdx, 1);
-      aligns.splice(toIdx, 0, movedAlign);
-      ctx.pushHistory(true);
-      tblBlock.setAttribute("data-aligns", JSON.stringify(aligns));
-      tblBlock.querySelectorAll("tr").forEach((tr) => {
-        const cells = tr.children;
-        if (fromIdx >= cells.length || toIdx >= cells.length) return;
-        const moving = cells[fromIdx];
-        const ref = cells[toIdx];
-        if (toIdx < fromIdx) ref.before(moving);
-        else ref.after(moving);
-      });
-      requestAnimationFrame(() => syncTableHandles(tblBlock));
-      const focusCell = tblBlock.querySelectorAll("thead tr th")[toIdx];
-      if (focusCell) ctx.focusTableCell(focusCell, true);
-      ctx.persist(true);
-    }
-    function setTableColAlign(cellEl, align, ctx) {
-      const info = getCtxTableCellCoords(cellEl);
-      if (!info) return;
-      const { tblBlock, colIdx, colCount } = info;
-      const aligns = getTableAlignsArray(tblBlock, colCount);
-      aligns[colIdx] = align;
-      ctx.pushHistory(true);
-      tblBlock.setAttribute("data-aligns", JSON.stringify(aligns));
-      tblBlock.querySelectorAll("tr").forEach((tr) => {
-        const c = tr.children[colIdx];
-        if (c) c.setAttribute("data-align", align);
-      });
-      ctx.persist(true);
-    }
-    function duplicateTableCol(cellEl, ctx) {
-      const info = getCtxTableCellCoords(cellEl);
-      if (!info) return;
-      const { tblBlock, rowIdx, colIdx, colCount } = info;
-      const aligns = getTableAlignsArray(tblBlock, colCount);
-      const colAlign = aligns[colIdx] || "left";
-      aligns.splice(colIdx + 1, 0, colAlign);
-      ctx.pushHistory(true);
-      tblBlock.setAttribute("data-aligns", JSON.stringify(aligns));
-      const hTr = tblBlock.querySelector("thead tr");
-      if (hTr && hTr.children[colIdx]) {
-        const hVal = readTableCellMd(hTr.children[colIdx]);
-        hTr.children[colIdx].after(makeCtxTableCell("th", colAlign, hVal));
-      }
-      tblBlock.querySelectorAll("tbody tr").forEach((r) => {
-        if (r.children[colIdx]) {
-          r.children[colIdx].after(makeCtxTableCell("td", colAlign, readTableCellMd(r.children[colIdx])));
-        }
-      });
-      requestAnimationFrame(() => syncTableHandles(tblBlock));
-      const targetTr = rowIdx < 0 ? hTr : tblBlock.querySelectorAll("tbody tr")[rowIdx];
-      const focusCell = targetTr?.children?.[colIdx + 1];
-      if (focusCell) ctx.focusTableCell(focusCell, true);
-      ctx.persist(true);
-    }
-    function deleteTableCol(cellEl, ctx) {
-      const info = getCtxTableCellCoords(cellEl);
-      if (!info || info.colCount <= 1) return;
-      const { tblBlock, rowIdx, colIdx, colCount } = info;
-      const aligns = getTableAlignsArray(tblBlock, colCount);
-      aligns.splice(colIdx, 1);
-      ctx.pushHistory(true);
-      tblBlock.setAttribute("data-aligns", JSON.stringify(aligns));
-      tblBlock.querySelectorAll("tr").forEach((r) => {
-        if (r.children[colIdx]) r.children[colIdx].remove();
-      });
-      requestAnimationFrame(() => syncTableHandles(tblBlock));
-      const nextCol = Math.min(colIdx, colCount - 2);
-      const targetTr = rowIdx < 0 ? tblBlock.querySelector("thead tr") : tblBlock.querySelectorAll("tbody tr")[rowIdx];
-      const focusCell = targetTr?.children?.[nextCol];
-      if (focusCell) ctx.focusTableCell(focusCell, true);
-      ctx.persist(true);
-    }
-    function sortTableByCol(cellEl, dir, ctx) {
-      const info = getCtxTableCellCoords(cellEl);
-      if (!info || info.bodyRows.length < 2) return;
-      const { tblBlock, colIdx, bodyRows } = info;
-      const tbody = tblBlock.querySelector("tbody");
-      if (!tbody) return;
-      ctx.pushHistory(true);
-      const sorted = [...bodyRows].sort((trA, trB) => {
-        const a = readTableCellMd(trA.children[colIdx]);
-        const b = readTableCellMd(trB.children[colIdx]);
-        const aTrim = a.trim();
-        const bTrim = b.trim();
-        if (!aTrim && !bTrim) return 0;
-        if (!aTrim) return 1;
-        if (!bTrim) return -1;
-        const numRe = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
-        if (numRe.test(aTrim) && numRe.test(bTrim)) {
-          const diff = Number(aTrim) - Number(bTrim);
-          if (diff !== 0) return diff * dir;
-        }
-        return a.localeCompare(b, "zh-Hans-CN", { numeric: true, sensitivity: "base" }) * dir;
-      });
-      sorted.forEach((tr) => tbody.appendChild(tr));
-      requestAnimationFrame(() => syncTableHandles(tblBlock));
-      ctx.persist(true);
+      return false;
     }
     function setLineBlockType(nb, lineEl, targetType, persist, pushHistory) {
       const line = lineEl && lineEl.parentNode === nb && !isAtomicBlock(lineEl) ? lineEl : null;
@@ -6312,6 +7024,7 @@ ${clipMd}` : clipMd;
       const newEl = createLineElement(nextMd);
       newEl.classList.add("is-active");
       line.replaceWith(newEl);
+      renumberOrderedLists(nb);
       const focusTarget = targetType === "todo" ? newEl.querySelector(".wn-todo-text") || newEl : newEl;
       placeCaretInside(focusTarget, true);
       persist(true);
@@ -6483,11 +7196,12 @@ ${clipMd}` : clipMd;
       const containers = ensureRichContextMenuContainers();
       if (!containers) return;
       const { menu, sub } = containers;
-      const { nb, savedRange, persist, pushHistory, noteEl, note, cellEl, lineEl } = ctx;
+      const { nb, savedRange, persist, pushHistory, noteEl, note, cellEl, lineEl, codeInput } = ctx;
       if (cellEl) cellEl.classList.add("wn-ctx-cell");
       const hasRangeSel = !!(savedRange && !savedRange.collapsed && savedRange.toString().replace(/\u200B/g, "").length > 0);
+      const hasCtrlSel = !!(codeInput && (codeInput.selectionEnd ?? 0) > (codeInput.selectionStart ?? 0));
       const selAtomic = nb.querySelector(".wn-img-item.is-selected, .wn-img-block.is-selected, .wn-table-block.is-selected");
-      const canCopyCut = hasRangeSel || !!selAtomic;
+      const canCopyCut = hasRangeSel || hasCtrlSel || !!selAtomic || !!noteEl?._wnIsAllSelected?.();
       const curBlockType = lineEl && !isAtomicBlock(lineEl) ? lineEl.getAttribute("data-block") || "p" : null;
       const tblCoords = cellEl ? getCtxTableCellCoords(cellEl) : null;
       const curColAlign = tblCoords ? getTableAlignsArray(tblCoords.tblBlock, tblCoords.colCount)[tblCoords.colIdx] || "left" : "left";
@@ -6665,11 +7379,16 @@ ${clipMd}` : clipMd;
         closeRichContextMenu();
         if (!cmd) return;
         if (TOKEN_SPEC[cmd]) {
-          toggleInlineToken(nb, cmd, persist, savedRange);
+          toggleInlineToken(nb, cmd, persist, savedRange, pushHistory);
           return;
         }
         if (cmd === "clear") {
-          clearSelectionInEditor(nb, persist, savedRange);
+          const rClear = noteEl?._wnIsAllSelected?.() ? (() => {
+            const r = document.createRange();
+            r.selectNodeContents(nb);
+            return r;
+          })() : savedRange;
+          clearSelectionInEditor(nb, persist, rClear, pushHistory);
           return;
         }
         if (cmd === "link-internal" || cmd === "link-external") {
@@ -6750,16 +7469,44 @@ ${clipMd}` : clipMd;
           return;
         }
         if (cmd === "edit-copy" || cmd === "edit-cut") {
+          const isCut = cmd === "edit-cut";
+          if (noteEl?._wnIsAllSelected?.()) {
+            await (isCut ? noteEl._wnCutSelection?.() : noteEl._wnCopySelection?.());
+            return;
+          }
+          if (codeInput && (codeInput.selectionEnd ?? 0) > (codeInput.selectionStart ?? 0)) {
+            const s = codeInput.selectionStart ?? 0;
+            const en = codeInput.selectionEnd ?? 0;
+            const ok = await writePlainTextToClipboard(codeInput.value.slice(s, en), { shadowRoot: st.shadow });
+            if (isCut && ok) {
+              codeInput.focus?.({ preventScroll: true });
+              codeInput.setRangeText?.("", s, en, "start");
+              codeInput.dispatchEvent?.(new Event("input", { bubbles: true }));
+            }
+            return;
+          }
           const sel = getShadowSelection2();
           if (savedRange && sel) {
             sel.removeAllRanges();
             sel.addRange(savedRange);
           }
+          const seqKey = isCut ? "lastShadowCutSeq" : "lastShadowCopySeq";
+          const seqBefore = st[seqKey];
           nb.focus();
-          document.execCommand(cmd === "edit-cut" ? "cut" : "copy");
+          document.execCommand(isCut ? "cut" : "copy");
+          const scopedCell = cellEl && savedRange && cellEl.contains(savedRange.commonAncestorContainer) ? cellEl : null;
+          if (st[seqKey] === seqBefore) await (isCut ? noteEl?._wnCutSelection?.({ targetRange: savedRange, targetCell: scopedCell }) : noteEl?._wnCopySelection?.({ targetRange: savedRange, targetCell: scopedCell }));
           return;
         }
         if (cmd === "edit-paste" || cmd === "edit-paste-plain") {
+          if (!noteEl?._wnIsAllSelected?.() && codeInput && typeof readRawClipboardPayload === "function") {
+            const p = await readRawClipboardPayload();
+            if (p?.plain) {
+              codeInput.focus?.({ preventScroll: true });
+              insertPlainTextIntoControl?.(codeInput, p.plain);
+            }
+            return;
+          }
           if (noteEl && typeof noteEl._wnPasteFromClipboard === "function") {
             await noteEl._wnPasteFromClipboard({
               plainOnly: cmd === "edit-paste-plain",
@@ -6773,13 +7520,16 @@ ${clipMd}` : clipMd;
           return;
         }
         if (cmd === "edit-select-all") {
-          nb.focus();
-          const sel = getShadowSelection2();
-          if (sel) {
-            const r = document.createRange();
-            r.selectNodeContents(nb);
-            sel.removeAllRanges();
-            sel.addRange(r);
+          if (typeof noteEl?._wnSelectAll === "function") noteEl._wnSelectAll();
+          else {
+            nb.focus();
+            const sel = getShadowSelection2();
+            if (sel) {
+              const r = document.createRange();
+              r.selectNodeContents(nb);
+              sel.removeAllRanges();
+              sel.addRange(r);
+            }
           }
           return;
         }
@@ -8440,30 +9190,20 @@ ${clipMd}` : clipMd;
         } catch (_) {
         }
       }
-      const hasTableDom = /<(?:table|tr|td|th)\b/i.test(rawHtml);
+      const hasTableDom = /<(?:table|thead|tbody|tfoot|tr|td|th)\b|role\s*=\s*(?:"|')(?:table|grid|treegrid|rowgroup|row)(?:"|')/i.test(rawHtml);
       const hasMathDom = /(<math\b|<mjx-container\b|<annotation\b|class=(?:"|')[^"']*\b(?:katex|katex-html|mwe-math-element|MathJax|math-inline|math-display|math-block|ztext-math)\b|class=(?:"|')[^"']*\b(?:mord|mrel|mbin|vlist-t)\b|type=(?:"|')math\/tex|data-[a-z0-9-]+=(?:"|')\s*(?:\$\$|\$[^$]|\\\[|\\\()|data-[a-z0-9-]*(?:tex|math|formula)[a-z0-9-]*=|copy-text=(?:"|')\s*(?:\\\(|\\\[|\$))/i.test(rawHtml);
       const hasRichSemanticDom = /<(?:h[1-6]|ul|ol|li|strong|b|em|i|del|s|mark|blockquote|pre|code|hr|a)\b/i.test(rawHtml);
       const hasPlainText = typeof rawText === "string" && rawText.trim().length > 0;
+      if (!hasTableDom && hasPlainText && rawText.includes("	") && convertTsvToGfmTable(rawText)) return null;
       if (!hasTableDom && !hasMathDom && !hasRichSemanticDom && hasPlainText) return null;
-      const hasStructuralMarkdown = typeof rawText === "string" && (/(?:^|\n)#{1,6} \S/.test(rawText) || /(?:^|\n)```/.test(rawText) || /\*\*[^*\n]+\*\*/.test(rawText) || /(?:^|\n)\|.+\|\n\|?\s*:?-{2,}/.test(rawText));
-      if (looksLikeRawMarkdownSource(rawText) && (!(hasMathDom && hasRichSemanticDom) || hasStructuralMarkdown)) {
-        return null;
-      }
-      let html = rawHtml;
-      if (!/<table\b/i.test(html) && /<(?:tr|td|th)\b/i.test(html)) {
-        html = `<table><tbody>${html}</tbody></table>`;
-      }
+      const hasStructuralMarkdown = typeof rawText === "string" && (/(?:^|\n)#{1,6} \S/.test(rawText) || /(?:^|\n)```/.test(rawText) || /\*\*[^*\n]+\*\*/.test(rawText) || hasGfmTableBlock(rawText));
+      if (looksLikeRawMarkdownSource(rawText) && (!(hasMathDom && hasRichSemanticDom) || hasStructuralMarkdown)) return null;
       try {
-        const doc = new DOMParser().parseFromString(html, "text/html");
+        const doc = new DOMParser().parseFromString(wrapOrphanTableHtml(rawHtml), "text/html");
         if (!doc?.body) return null;
+        wrapOrphanTableDomNodes(doc.body);
         wrapOrphanKatexBases(doc.body);
-        let isTableOnly = false;
-        if (hasTableDom) {
-          const probe = doc.body.cloneNode(true);
-          probe.querySelectorAll("table").forEach((t3) => t3.remove());
-          isTableOnly = !probe.textContent.replace(/\u200B|\u00A0/g, "").trim() && !probe.querySelector("img, math, .katex, mjx-container, .MathJax");
-        }
-        if (hasTableDom && isTableOnly) {
+        if (hasTableDom && isTableOnlyClipboardBody(doc.body)) {
           const parsedTbl = parseHtmlTablesToMarkdown(rawHtml, baseUrl);
           if (parsedTbl?.oversized) return parsedTbl;
           if (parsedTbl?.gfm) return { md: parsedTbl.gfm, isTableOnly: true };
@@ -8472,6 +9212,7 @@ ${clipMd}` : clipMd;
         const oversizedRef = {};
         const md = cleanDomMarkdownOutput(domNodeToMarkdown(doc.body, { baseUrl: baseUrl || location.href, oversizedRef }));
         if (oversizedRef.oversized) return oversizedRef.oversized;
+        if (md && !hasGfmTableBlock(md) && rawText.includes("	") && convertTsvToGfmTable(rawText)) return null;
         if (md) return { md, isTableOnly: false };
       } catch (_) {
       }
@@ -8493,6 +9234,8 @@ ${clipMd}` : clipMd;
       if (node.hasAttribute("hidden")) return "";
       const inlineStyle = (node.getAttribute("style") || "").toLowerCase().replace(/\s+/g, "");
       if (/display:none|visibility:hidden/.test(inlineStyle)) return "";
+      const rawCls = typeof node.className === "string" ? node.className : node.getAttribute("class") || "";
+      if (/\b(?:sr-only|visually-hidden|visuallyhidden|screen-reader-text)\b/i.test(rawCls) || (node.getAttribute("role") || "").toLowerCase() === "toolbar") return "";
       if (tag === "SCRIPT" && !(node.getAttribute("type") || "").startsWith("math/tex")) return "";
       if (tag === "SCRIPT" && node.previousElementSibling && (node.previousElementSibling.classList?.contains("MathJax") || node.previousElementSibling.classList?.contains("MathJax_Display"))) return "";
       const formula = extractFormulaTexFromElement2(node);
@@ -8519,9 +9262,14 @@ ${clipMd}` : clipMd;
 $$${formula.tex}$$
 ` : `$${formula.tex}$`;
       }
+      if (node.getAttribute("aria-hidden") === "true" || isUiChromeNode(node)) return "";
       if (node.classList.contains("katex-html") && node.parentElement?.querySelector?.(".katex-mathml, math, annotation") || node.classList.contains("MathJax_Preview") || tag === "MJX-MATH" || tag === "MJX-ASSISTIVE-MML") return "";
       const childOpts = { listDepth, inPre, baseUrl, oversizedRef };
-      const childrenMd = (customOpts = childOpts) => Array.from(node.childNodes).map((ch) => domNodeToMarkdown(ch, customOpts)).join("");
+      const childrenMd = (customOpts = childOpts) => {
+        const res = renderChildrenWithOrphanTables(node, domNodeToMarkdown, customOpts, oversizedRef);
+        if (oversizedRef?.oversized && !opts.oversizedRef) notifyOversizedTable(oversizedRef.oversized.rows, oversizedRef.oversized.cols);
+        return res;
+      };
       if (tag === "BR") return "\n";
       if (tag === "DIV" && /line-?break/i.test(typeof node.className === "string" ? node.className : "") && !node.textContent.trim() && !node.children.length) return "\n";
       if (tag === "HR") return "\n---\n";
@@ -8589,6 +9337,17 @@ ${"#".repeat(Number(tag[1]))} ${inner}
         const codeFromTbl = tryExtractLineNumberCodeTable(node, (ch) => domNodeToMarkdown(ch, { ...childOpts, inPre: true }));
         if (codeFromTbl !== null) return codeFromTbl;
         const res = convertHtmlTableElementToGfm(node, baseUrl);
+        if (res?.oversized) {
+          if (oversizedRef) oversizedRef.oversized = res;
+          else notifyOversizedTable(res.rows, res.cols);
+          return "";
+        }
+        return res?.gfm ? `
+${res.gfm}
+` : "";
+      }
+      if (isAriaTableElement(node)) {
+        const res = convertAriaTableElementToGfm(node, baseUrl);
         if (res?.oversized) {
           if (oversizedRef) oversizedRef.oversized = res;
           else notifyOversizedTable(res.rows, res.cols);
@@ -8738,7 +9497,7 @@ ${cleaned}
         [root, ...Array.from(root.querySelectorAll("*"))].forEach((el) => {
           if (!range.intersectsNode(el)) return;
           if (el.closest(".katex, mjx-container, .mwe-math-element, .MathJax, math, pre, code") || isMathContainerEl(el)) return;
-          if (["STRONG", "B", "EM", "I", "H1", "H2", "H3", "H4", "H5", "H6", "BODY", "HTML"].includes(el.tagName)) return;
+          if (["STRONG", "B", "EM", "I", "H1", "H2", "H3", "H4", "H5", "H6", "BODY", "HTML", "TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TH", "TD"].includes(el.tagName)) return;
           try {
             const cs = getComputedStyle(el);
             const parentCs = el.parentElement ? getComputedStyle(el.parentElement) : null;
@@ -8815,6 +9574,7 @@ ${cleaned}
             wrap.appendChild(li);
           }
         }
+        wrapOrphanTableDomNodes(wrap);
         wrapOrphanKatexBases(wrap);
         const includedUrls = /* @__PURE__ */ new Set();
         for (const im of Array.from(wrap.querySelectorAll("img"))) {
@@ -8829,7 +9589,11 @@ ${cleaned}
             }
           }
         }
-        let md = cleanDomMarkdownOutput(domNodeToMarkdown(wrap)) || (rawText || "").trim();
+        const oversizedRef = {};
+        const domMd = cleanDomMarkdownOutput(domNodeToMarkdown(wrap, { oversizedRef }));
+        if (oversizedRef.oversized) return oversizedRef.oversized;
+        let md = domMd ? normalizeClippedMarkdown(domMd, { fromDom: true }) : normalizeClippedMarkdown(rawText || "");
+        if (md && typeof md === "object" && md.oversized) return md;
         if (msg.srcUrl && !includedUrls.has(msg.srcUrl)) {
           const imgData = await fetchImageAsCompressedDataUrl(msg.srcUrl);
           md = md ? `${md}
@@ -8850,19 +9614,17 @@ ${cleaned}
             }
           } else if (liveSel.text && liveSel.text.trim()) {
             st.lastSelectionSnapshot = null;
-            return liveSel.text.trim();
+            return normalizeClippedMarkdown(liveSel.text);
           }
         }
         if (fromContextMenu) {
           if (msg.srcUrl) {
             const imgMd = `![image](${await fetchImageAsCompressedDataUrl(msg.srcUrl, st.lastImageTarget)})`;
-            return msg.text && msg.text.trim() ? `${msg.text.trim()}
+            return msg.text && msg.text.trim() ? `${normalizeClippedMarkdown(msg.text)}
 
 ${imgMd}` : imgMd;
           }
-          if (msg.text && msg.text.trim()) {
-            return msg.text.trim();
-          }
+          if (msg.text && msg.text.trim()) return normalizeClippedMarkdown(msg.text);
           if (st.lastFormulaTarget && document.contains(st.lastFormulaTarget)) {
             const f = extractFormulaTexFromElement2(st.lastFormulaTarget);
             if (f && f.tex) return f.block ? `$$${f.tex}$$` : `$${f.tex}$`;
@@ -8934,8 +9696,9 @@ ${imgMd}` : imgMd;
         if (msg.frameHtml) {
           try {
             const frameBaseUrl = msg.frameUrl || location.href;
-            const doc = new DOMParser().parseFromString(msg.frameHtml, "text/html");
+            const doc = new DOMParser().parseFromString(wrapOrphanTableHtml(msg.frameHtml), "text/html");
             if (doc?.body) {
+              wrapOrphanTableDomNodes(doc.body);
               wrapOrphanKatexBases(doc.body);
               for (const im of Array.from(doc.body.querySelectorAll("img"))) {
                 if (isWebNoteFormulaOrFallbackImg(im)) continue;
@@ -8956,7 +9719,8 @@ ${imgMd}` : imgMd;
           } catch (_) {
           }
         }
-        md = md || (msg.frameText || "").trim();
+        md = md ? normalizeClippedMarkdown(md, { fromDom: true }) : normalizeClippedMarkdown(msg.frameText || "");
+        if (md && typeof md === "object" && md.oversized) return md;
         if (msg.srcUrl && !includedUrls.has(msg.srcUrl)) {
           const imgData = await fetchImageAsCompressedDataUrl(msg.srcUrl);
           md = md ? `${md}
@@ -8998,10 +9762,20 @@ ${imgMd}` : imgMd;
           clipMd = cbRes;
           fromClipboard = true;
         } else {
-          clipMd = await extractPageClipTarget();
+          const pageRes = await extractPageClipTarget();
+          if (pageRes && typeof pageRes === "object" && pageRes.oversized) {
+            notifyOversizedTable(pageRes.rows, pageRes.cols);
+            return;
+          }
+          clipMd = pageRes;
         }
       } else if (!clipMd) {
-        clipMd = await extractPageClipTarget();
+        const pageRes = await extractPageClipTarget();
+        if (pageRes && typeof pageRes === "object" && pageRes.oversized) {
+          notifyOversizedTable(pageRes.rows, pageRes.cols);
+          return;
+        }
+        clipMd = pageRes;
         if (!clipMd && !msg.tourSample) {
           const cbRes = msg.offscreenClipboard ? await resolveOffscreenPayload(msg.offscreenClipboard) : await readClipboardForNote();
           if (cbRes && typeof cbRes === "object" && cbRes.oversized) {
@@ -9152,25 +9926,21 @@ ${clipMd}` : clipMd;
       }
       return { plain: "", html: "", imageFile: null };
     }
+    function normalizeClippedMarkdown(raw, { fromDom = false } = {}) {
+      if (!raw || typeof raw !== "string") return "";
+      if (!fromDom) {
+        const tsv = convertTsvToGfmTable(raw);
+        if (tsv?.oversized || typeof tsv === "string") return tsv;
+      }
+      const normalized = normalizeAiMarkdown2(raw).trim();
+      const withEmbedded = convertEmbeddedTsvToGfmTables(normalized);
+      return withEmbedded?.oversized || typeof withEmbedded === "string" ? withEmbedded : normalized;
+    }
     function resolveClipboardTextsToMarkdown(plainTxt, htmlTxt) {
       const extracted = extractMarkdownFromClipboardHtml(htmlTxt, plainTxt);
       if (extracted?.oversized) return extracted;
-      if (extracted?.md) {
-        const normalized = normalizeAiMarkdown2(extracted.md).trim();
-        const withEmbedded = convertEmbeddedTsvToGfmTables(normalized);
-        if (withEmbedded?.oversized) return withEmbedded;
-        return typeof withEmbedded === "string" ? withEmbedded : normalized;
-      }
-      if (plainTxt && plainTxt.trim()) {
-        const tsv = convertTsvToGfmTable(plainTxt);
-        if (tsv?.oversized) return tsv;
-        if (typeof tsv === "string") return tsv;
-        const normalized = normalizeAiMarkdown2(plainTxt).trim();
-        const withEmbedded = convertEmbeddedTsvToGfmTables(normalized);
-        if (withEmbedded?.oversized) return withEmbedded;
-        return typeof withEmbedded === "string" ? withEmbedded : normalized;
-      }
-      return "";
+      if (extracted?.md) return normalizeClippedMarkdown(extracted.md, { fromDom: true });
+      return plainTxt && plainTxt.trim() ? normalizeClippedMarkdown(plainTxt) : "";
     }
     async function readClipboardForNote() {
       let clipMd = "";
@@ -10242,6 +11012,2079 @@ ${clipMd}` : clipMd;
     };
   }
 
+  // src/content/storage-sync.js
+  function createStorageSyncController({
+    getShadow,
+    getNotes,
+    setNotes,
+    getGlobalNotes,
+    setGlobalNotes,
+    getHighlights,
+    setHighlights,
+    getDrawings,
+    setDrawings,
+    getRules,
+    setRules,
+    getToolbarState,
+    setToolbarState,
+    getSidebarPrefs,
+    getVideoSourcePrefs,
+    setVideoSourcePrefs,
+    getOnboardingTourActive,
+    setOnboardingPending,
+    setOnboardingDone,
+    isToolbarDragging,
+    isExtensionContextValid,
+    cleanupOnContextInvalidated,
+    destroyNoteElement,
+    renderNote,
+    applyPageNotesVisibility,
+    applyToolbarStateToDOM,
+    updateSidebarList,
+    updateBadge,
+    unwrapHighlights,
+    restoreHighlights,
+    renderDrawings,
+    syncDemoNoteLocale,
+    applyContentI18n
+  }) {
+    let storageQueue = Promise.resolve();
+    function enqueueStorageWrite(task) {
+      storageQueue = storageQueue.then(() => {
+        if (!isExtensionContextValid()) {
+          cleanupOnContextInvalidated();
+          return;
+        }
+        return task();
+      }).catch((err) => {
+        if (/Extension context invalidated/i.test(String(err?.message || err || ""))) {
+          cleanupOnContextInvalidated();
+          return;
+        }
+        console.warn("[WebNote] Storage write error:", err);
+      });
+      return storageQueue;
+    }
+    function syncGlobalNotesFromStorage(newGlobals) {
+      const prevById = new Map(getGlobalNotes().map((n) => [n.id, n]));
+      const pendingUpdates = [];
+      const nextGlobals = [];
+      (newGlobals || []).forEach((raw) => {
+        const migrated = migrateNote({ ...raw, scope: "global" });
+        const existing = prevById.get(migrated.id);
+        if (existing) {
+          nextGlobals.push(existing);
+          pendingUpdates.push({ existing, migrated });
+        } else {
+          nextGlobals.push(migrated);
+          pendingUpdates.push({ existing: migrated, migrated, isNew: true });
+        }
+      });
+      setGlobalNotes(nextGlobals);
+      const shadow = getShadow();
+      if (!shadow) {
+        pendingUpdates.forEach(({ existing, migrated, isNew }) => {
+          if (!isNew) Object.assign(existing, migrated);
+        });
+        return;
+      }
+      const activeIds = new Set(nextGlobals.map((n) => n.id));
+      shadow.querySelectorAll('.webnote-sticky[data-scope="global"]').forEach((el) => {
+        const id = el.id.replace("note-", "");
+        if (!activeIds.has(id)) destroyNoteElement(el);
+      });
+      pendingUpdates.forEach(({ existing, migrated, isNew }) => {
+        const el = shadow.querySelector(`#note-${existing.id}`);
+        if (!el) {
+          if (!isNew) Object.assign(existing, migrated);
+          renderNote(existing);
+          applyPageNotesVisibility();
+        } else if (!el.contains(shadow.activeElement)) {
+          if (el._wnSyncExternal) el._wnSyncExternal(migrated);
+          else if (!isNew) Object.assign(existing, migrated);
+        }
+      });
+      updateSidebarList();
+      updateBadge();
+    }
+    function syncPageNotesFromStorage(newNotes) {
+      const prevById = new Map(getNotes().map((n) => [n.id, n]));
+      const pendingUpdates = [];
+      const nextNotes = [];
+      (newNotes || []).forEach((raw) => {
+        const migrated = migrateNote({ ...raw, scope: raw.scope || "page" });
+        const existing = prevById.get(migrated.id);
+        if (existing) {
+          nextNotes.push(existing);
+          pendingUpdates.push({ existing, migrated });
+        } else {
+          nextNotes.push(migrated);
+          pendingUpdates.push({ existing: migrated, migrated, isNew: true });
+        }
+      });
+      setNotes(nextNotes);
+      const shadow = getShadow();
+      if (!shadow) {
+        pendingUpdates.forEach(({ existing, migrated, isNew }) => {
+          if (!isNew) Object.assign(existing, migrated);
+        });
+        return;
+      }
+      const cur = normUrl(location.href);
+      const curIdSet = /* @__PURE__ */ new Set();
+      pendingUpdates.forEach(({ existing, migrated, isNew }) => {
+        if (normUrl(existing.url) !== cur) {
+          if (!isNew) Object.assign(existing, migrated);
+          return;
+        }
+        curIdSet.add(existing.id);
+        const el = shadow.querySelector(`#note-${existing.id}`);
+        if (!el) {
+          if (!isNew) Object.assign(existing, migrated);
+          renderNote(existing);
+          applyPageNotesVisibility();
+        } else if (!el.contains(shadow.activeElement)) {
+          if (el._wnSyncExternal) el._wnSyncExternal(migrated);
+          else if (!isNew) Object.assign(existing, migrated);
+        }
+      });
+      shadow.querySelectorAll('.webnote-sticky[data-scope="page"]').forEach((el) => {
+        const id = el.id.replace("note-", "");
+        if (!curIdSet.has(id)) destroyNoteElement(el);
+      });
+      updateSidebarList();
+      updateBadge();
+    }
+    function saveGlobalNotes() {
+      return enqueueStorageWrite(() => {
+        const snapshot = getGlobalNotes().map((n) => ({ ...n, scope: "global", pinned: false }));
+        return chrome.storage.local.set({ global_notes: snapshot });
+      });
+    }
+    function savePageNotes() {
+      const cur = normUrl(location.href);
+      return enqueueStorageWrite(async () => {
+        const localPageNotes = getNotes().filter((n) => normUrl(n.url) === cur).map((n) => ({ ...n, scope: "page" }));
+        const data = await chrome.storage.local.get("notes");
+        const otherNotes = (data.notes || []).filter((n) => normUrl(n.url) !== cur);
+        const merged = [...otherNotes, ...localPageNotes];
+        await chrome.storage.local.set({ notes: merged });
+      });
+    }
+    function saveNote(note) {
+      return note && note.scope === "global" ? saveGlobalNotes() : savePageNotes();
+    }
+    function saveNotes() {
+      return Promise.all([saveGlobalNotes(), savePageNotes()]);
+    }
+    function saveSidebarPrefs() {
+      const { sidebarSort, sidebarGroup } = getSidebarPrefs();
+      return enqueueStorageWrite(() => chrome.storage.local.set({ sidebarSort, sidebarGroup }));
+    }
+    function saveToolbarState() {
+      const snapshot = { ...getToolbarState() };
+      return enqueueStorageWrite(() => chrome.storage.local.set({ toolbarState: snapshot }));
+    }
+    function saveDrawings() {
+      const cur = normUrl(location.href);
+      const localDr = getDrawings().filter((d) => normUrl(d.url) === cur);
+      return enqueueStorageWrite(async () => {
+        const data = await chrome.storage.local.get("drawings");
+        const others = (data.drawings || []).filter((d) => normUrl(d.url) !== cur);
+        const merged = [...others, ...localDr];
+        setDrawings(merged);
+        await chrome.storage.local.set({ drawings: merged });
+      });
+    }
+    function deleteNoteInstance(note) {
+      if (!note) return;
+      const wasGlobal = note.scope === "global";
+      setNotes(getNotes().filter((n) => n.id !== note.id));
+      setGlobalNotes(getGlobalNotes().filter((n) => n.id !== note.id));
+      destroyNoteElement(getShadow()?.querySelector(`#note-${note.id}`));
+      if (wasGlobal) saveGlobalNotes();
+      else savePageNotes();
+      updateSidebarList();
+      updateBadge();
+    }
+    function bindStorageChangeListener() {
+      if (!chrome?.storage?.onChanged) return;
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (!isExtensionContextValid()) {
+          cleanupOnContextInvalidated();
+          return;
+        }
+        if (area !== "local") return;
+        if (changes.global_notes) {
+          syncGlobalNotesFromStorage(changes.global_notes.newValue || []);
+        }
+        if (changes.notes) {
+          syncPageNotesFromStorage(changes.notes.newValue || []);
+        }
+        if (changes.toolbarState && !isToolbarDragging()) {
+          const next = changes.toolbarState.newValue;
+          if (next && typeof next === "object") {
+            setToolbarState({ x: null, y: 20, min: true, vert: false, hidden: false, ...next });
+            applyToolbarStateToDOM(getShadow()?.querySelector("#webnote-drawbar"), { instant: true });
+          }
+        }
+        if (changes.rules) {
+          setRules(changes.rules.newValue || { hiddenUrls: [] });
+          applyPageNotesVisibility();
+          applyToolbarStateToDOM(getShadow()?.querySelector("#webnote-drawbar"), { instant: true });
+        }
+        if (changes.highlights) {
+          const cur = normUrl(location.href);
+          const prevJson = canonicalJson(getHighlights().filter((h) => normUrl(h.url) === cur));
+          const nextHighlights = changes.highlights.newValue || [];
+          setHighlights(nextHighlights);
+          const nextJson = canonicalJson(nextHighlights.filter((h) => normUrl(h.url) === cur));
+          if (nextJson !== prevJson) {
+            unwrapHighlights();
+            restoreHighlights();
+          }
+        }
+        if (changes.drawings) {
+          setDrawings(changes.drawings.newValue || []);
+          renderDrawings();
+        }
+        if (changes.videoSourcePrefs) {
+          setVideoSourcePrefs(
+            changes.videoSourcePrefs.newValue && typeof changes.videoSourcePrefs.newValue === "object" ? changes.videoSourcePrefs.newValue : {}
+          );
+        }
+        if (changes.onboardingPending) {
+          setOnboardingPending(!!changes.onboardingPending.newValue);
+        }
+        if (changes.onboardingDone) {
+          setOnboardingDone(!!changes.onboardingDone.newValue);
+        }
+        if (changes.uiLanguage) {
+          const prevTitle = getTourDemoTitle(t2);
+          const prevContent = getTourDemoContent(t2);
+          setLocaleFromPref(changes.uiLanguage.newValue, chrome.i18n?.getUILanguage?.() || navigator?.language || "");
+          if (getOnboardingTourActive()) syncDemoNoteLocale(prevTitle, prevContent);
+          applyContentI18n();
+        }
+      });
+    }
+    return {
+      enqueueStorageWrite,
+      syncGlobalNotesFromStorage,
+      syncPageNotesFromStorage,
+      deleteNoteInstance,
+      saveGlobalNotes,
+      savePageNotes,
+      saveNote,
+      saveNotes,
+      saveSidebarPrefs,
+      saveToolbarState,
+      saveDrawings,
+      bindStorageChangeListener
+    };
+  }
+
+  // src/content/drawing-renderer.js
+  function createDrawingRenderer({
+    getShadow,
+    getDrawings,
+    setDrawings,
+    getActiveTool,
+    getSelectedDrawingId,
+    setSelectedDrawingId,
+    isEraserDragging,
+    makeClipId,
+    saveDrawingSnapshot,
+    getPageAnnotations,
+    saveDrawings,
+    syncDrawingScrollTransforms
+  }) {
+    let lastRenderedDrawingsKey = "";
+    function updateArrowHead(headEl, d) {
+      const x1 = parseFloat(d.x1);
+      const y1 = parseFloat(d.y1);
+      const x2 = parseFloat(d.x2);
+      const y2 = parseFloat(d.y2);
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      const L = 15;
+      const alpha = 0.5;
+      const h1x = x2 + L * Math.cos(angle + Math.PI - alpha);
+      const h1y = y2 + L * Math.sin(angle + Math.PI - alpha);
+      const h2x = x2 + L * Math.cos(angle + Math.PI + alpha);
+      const h2y = y2 + L * Math.sin(angle + Math.PI + alpha);
+      headEl.setAttribute("d", `M ${h1x} ${h1y} L ${x2} ${y2} L ${h2x} ${h2y}`);
+    }
+    function renderDrawings(force = false) {
+      const svg = getShadow()?.querySelector("#webnote-drawing-board");
+      if (!svg) return;
+      const cur = normUrl(location.href);
+      const drawings = getDrawings();
+      const curDrawings = drawings.filter((d) => normUrl(d.url) === cur);
+      const selectedDrawingId = getSelectedDrawingId();
+      const nextKey = JSON.stringify({ cur, selectedDrawingId, curDrawings });
+      if (!force && nextKey === lastRenderedDrawingsKey && (svg.childNodes.length > 0 || curDrawings.length === 0)) {
+        return;
+      }
+      lastRenderedDrawingsKey = nextKey;
+      svg.innerHTML = "";
+      const svgNS = "http://www.w3.org/2000/svg";
+      const defs = document.createElementNS(svgNS, "defs");
+      svg.appendChild(defs);
+      const groupMap = /* @__PURE__ */ new Map();
+      const getGroupForDrawing = (d) => {
+        const key = d.scrollSelector || "__window__";
+        if (groupMap.has(key)) return groupMap.get(key);
+        const g = document.createElementNS(svgNS, "g");
+        g.setAttribute("class", "wn-draw-group");
+        g.setAttribute("data-scroll-key", key);
+        if (key !== "__window__") {
+          const clipId = makeClipId(key);
+          const cp = document.createElementNS(svgNS, "clipPath");
+          cp.setAttribute("id", clipId);
+          const cr = document.createElementNS(svgNS, "rect");
+          cr.setAttribute("x", "0");
+          cr.setAttribute("y", "0");
+          cr.setAttribute("width", "0");
+          cr.setAttribute("height", "0");
+          cp.appendChild(cr);
+          defs.appendChild(cp);
+          const outer = document.createElementNS(svgNS, "g");
+          outer.setAttribute("clip-path", `url(#${clipId})`);
+          outer.appendChild(g);
+          svg.appendChild(outer);
+        } else {
+          svg.appendChild(g);
+        }
+        groupMap.set(key, g);
+        return g;
+      };
+      const activeTool = getActiveTool();
+      curDrawings.forEach((d) => {
+        const targetGroup = getGroupForDrawing(d);
+        const tag = d.type === "arrow" ? "g" : d.type === "sticker" ? "text" : d.type === "blur" || d.type.startsWith("censor-") ? "foreignObject" : d.type;
+        const el = document.createElementNS(svgNS, tag);
+        if (d.type !== "sticker" && d.type !== "blur" && !d.type.startsWith("censor-")) {
+          el.setAttribute("stroke", d.color);
+          el.setAttribute("stroke-width", "4");
+          el.setAttribute("fill", d.type === "path" ? "none" : "transparent");
+        }
+        el.style.pointerEvents = d.type === "rect" || d.type === "ellipse" || d.type === "path" || d.type === "line" || d.type === "arrow" ? "stroke" : "all";
+        el.dataset.id = d.id;
+        if (d.type === "path") {
+          el.setAttribute("stroke-linecap", "round");
+          el.setAttribute("stroke-linejoin", "round");
+          el.setAttribute("d", d.data);
+        } else if (d.type === "rect") {
+          el.setAttribute("x", d.x);
+          el.setAttribute("y", d.y);
+          el.setAttribute("width", d.w);
+          el.setAttribute("height", d.h);
+        } else if (d.type === "blur" || d.type.startsWith("censor-")) {
+          el.setAttribute("x", d.x);
+          el.setAttribute("y", d.y);
+          el.setAttribute("width", d.w);
+          el.setAttribute("height", d.h);
+          let html = "";
+          if (d.type === "censor-glass" || d.type === "blur") {
+            html = '<div style="width:100%; height:100%; backdrop-filter: blur(20px) saturate(160%); -webkit-backdrop-filter: blur(20px) saturate(160%); background-color: rgba(255, 255, 255, 0.15); border: 1.5px dashed rgba(99, 102, 241, 0.45); border-radius: 4px; pointer-events: none; box-shadow: 0 4px 30px rgba(0, 0, 0, 0.03);"></div>';
+          } else if (d.type === "censor-solid") {
+            html = '<div style="width:100%; height:100%; background: #0f172a; border: 1.5px dashed rgba(255, 255, 255, 0.3); border-radius: 4px; pointer-events: none;"></div>';
+          }
+          el.innerHTML = html;
+        } else if (d.type === "ellipse") {
+          el.setAttribute("cx", d.cx);
+          el.setAttribute("cy", d.cy);
+          el.setAttribute("rx", d.rx);
+          el.setAttribute("ry", d.ry);
+        } else if (d.type === "line") {
+          el.setAttribute("stroke-linecap", "round");
+          el.setAttribute("x1", d.x1);
+          el.setAttribute("y1", d.y1);
+          el.setAttribute("x2", d.x2);
+          el.setAttribute("y2", d.y2);
+        } else if (d.type === "sticker") {
+          el.textContent = d.text;
+          el.setAttribute("x", d.x);
+          el.setAttribute("y", d.y);
+          el.setAttribute("font-size", d.size || "36");
+          el.setAttribute("text-anchor", "middle");
+          el.setAttribute("dominant-baseline", "middle");
+          el.style.userSelect = "none";
+        } else if (d.type === "arrow") {
+          const line = document.createElementNS(svgNS, "line");
+          line.setAttribute("x1", d.x1);
+          line.setAttribute("y1", d.y1);
+          line.setAttribute("x2", d.x2);
+          line.setAttribute("y2", d.y2);
+          line.setAttribute("stroke-linecap", "round");
+          const head = document.createElementNS(svgNS, "path");
+          head.setAttribute("stroke-linecap", "round");
+          head.setAttribute("stroke-linejoin", "round");
+          head.setAttribute("fill", "none");
+          updateArrowHead(head, d);
+          el.appendChild(line);
+          el.appendChild(head);
+        }
+        const eraseSelf = () => {
+          saveDrawingSnapshot();
+          setDrawings(getDrawings().filter((x) => x.id !== d.id));
+          saveDrawings();
+          el.remove();
+        };
+        el.addEventListener("mouseenter", () => {
+          if (getActiveTool() === "eraser" && isEraserDragging()) {
+            eraseSelf();
+          }
+        });
+        el.addEventListener("mousedown", (e) => {
+          const curTool = getActiveTool();
+          if (curTool === "eraser") {
+            e.stopPropagation();
+            eraseSelf();
+          } else if (curTool === "cursor") {
+            e.stopPropagation();
+            const sX = e.clientX;
+            const sY = e.clientY;
+            const initialD = JSON.parse(JSON.stringify(d));
+            const preDragSnap = getPageAnnotations();
+            let dragRecorded = false;
+            const mv = (me) => {
+              const dx = me.clientX - sX;
+              const dy = me.clientY - sY;
+              if (!dragRecorded && (dx !== 0 || dy !== 0)) {
+                dragRecorded = true;
+                saveDrawingSnapshot(preDragSnap);
+              }
+              if (d.type === "path") {
+                const initParts = initialD.data.split(" ");
+                const parts = initParts.slice();
+                for (let i = 1; i < parts.length; i += 3) {
+                  if (!isNaN(parts[i])) parts[i] = (parseFloat(initParts[i]) + dx).toFixed(1);
+                  if (!isNaN(parts[i + 1])) parts[i + 1] = (parseFloat(initParts[i + 1]) + dy).toFixed(1);
+                }
+                d.data = parts.join(" ");
+                el.setAttribute("d", d.data);
+              } else if (d.type === "rect" || d.type === "blur" || d.type.startsWith("censor-")) {
+                d.x = (parseFloat(initialD.x) + dx).toFixed(1);
+                d.y = (parseFloat(initialD.y) + dy).toFixed(1);
+                el.setAttribute("x", d.x);
+                el.setAttribute("y", d.y);
+              } else if (d.type === "ellipse") {
+                d.cx = (parseFloat(initialD.cx) + dx).toFixed(1);
+                d.cy = (parseFloat(initialD.cy) + dy).toFixed(1);
+                el.setAttribute("cx", d.cx);
+                el.setAttribute("cy", d.cy);
+              } else if (d.type === "sticker") {
+                d.x = (parseFloat(initialD.x) + dx).toFixed(1);
+                d.y = (parseFloat(initialD.y) + dy).toFixed(1);
+                el.setAttribute("x", d.x);
+                el.setAttribute("y", d.y);
+              } else if (d.type === "line" || d.type === "arrow") {
+                d.x1 = (parseFloat(initialD.x1) + dx).toFixed(1);
+                d.y1 = (parseFloat(initialD.y1) + dy).toFixed(1);
+                d.x2 = (parseFloat(initialD.x2) + dx).toFixed(1);
+                d.y2 = (parseFloat(initialD.y2) + dy).toFixed(1);
+                if (d.type === "line") {
+                  el.setAttribute("x1", d.x1);
+                  el.setAttribute("y1", d.y1);
+                  el.setAttribute("x2", d.x2);
+                  el.setAttribute("y2", d.y2);
+                } else {
+                  el.childNodes[0].setAttribute("x1", d.x1);
+                  el.childNodes[0].setAttribute("y1", d.y1);
+                  el.childNodes[0].setAttribute("x2", d.x2);
+                  el.childNodes[0].setAttribute("y2", d.y2);
+                  updateArrowHead(el.childNodes[1], d);
+                }
+              }
+            };
+            const up = () => {
+              saveDrawings();
+              window.removeEventListener("mousemove", mv);
+              window.removeEventListener("mouseup", up);
+            };
+            if (getSelectedDrawingId() !== d.id) {
+              setSelectedDrawingId(d.id);
+              renderDrawings();
+            }
+            window.addEventListener("mousemove", mv);
+            window.addEventListener("mouseup", up);
+          }
+        });
+        targetGroup.appendChild(el);
+        if (activeTool === "cursor" && d.id === selectedDrawingId && (d.type === "rect" || d.type === "ellipse" || d.type === "blur" || d.type.startsWith("censor-"))) {
+          const handle = document.createElementNS(svgNS, "circle");
+          handle.setAttribute("fill", "#fff");
+          handle.setAttribute("stroke", "#6366f1");
+          handle.setAttribute("stroke-width", "2");
+          handle.setAttribute("r", "6");
+          handle.style.cursor = "nwse-resize";
+          handle.style.pointerEvents = "all";
+          const updateHandlePos = () => {
+            if (d.type === "rect" || d.type === "blur" || d.type.startsWith("censor-")) {
+              handle.setAttribute("cx", parseFloat(d.x) + parseFloat(d.w));
+              handle.setAttribute("cy", parseFloat(d.y) + parseFloat(d.h));
+            } else if (d.type === "ellipse") {
+              handle.setAttribute("cx", parseFloat(d.cx) + parseFloat(d.rx));
+              handle.setAttribute("cy", parseFloat(d.cy) + parseFloat(d.ry));
+            }
+          };
+          updateHandlePos();
+          handle.addEventListener("mousedown", (e) => {
+            e.stopPropagation();
+            const sX = e.clientX;
+            const sY = e.clientY;
+            const initialD = JSON.parse(JSON.stringify(d));
+            const preResizeSnap = getPageAnnotations();
+            let resizeRecorded = false;
+            const mv = (me) => {
+              const dx = me.clientX - sX;
+              const dy = me.clientY - sY;
+              if (!resizeRecorded && (dx !== 0 || dy !== 0)) {
+                resizeRecorded = true;
+                saveDrawingSnapshot(preResizeSnap);
+              }
+              if (d.type === "rect" || d.type === "blur" || d.type.startsWith("censor-")) {
+                d.w = Math.max(10, parseFloat(initialD.w) + dx).toFixed(1);
+                d.h = Math.max(10, parseFloat(initialD.h) + dy).toFixed(1);
+                el.setAttribute("width", d.w);
+                el.setAttribute("height", d.h);
+              } else {
+                d.rx = Math.max(5, parseFloat(initialD.rx) + dx).toFixed(1);
+                d.ry = Math.max(5, parseFloat(initialD.ry) + dy).toFixed(1);
+                el.setAttribute("rx", d.rx);
+                el.setAttribute("ry", d.ry);
+              }
+              updateHandlePos();
+            };
+            const up = () => {
+              saveDrawings();
+              window.removeEventListener("mousemove", mv);
+              window.removeEventListener("mouseup", up);
+            };
+            window.addEventListener("mousemove", mv);
+            window.addEventListener("mouseup", up);
+          });
+          targetGroup.appendChild(handle);
+        }
+        if (activeTool === "cursor" && d.id === selectedDrawingId && d.type === "sticker") {
+          const handle = document.createElementNS(svgNS, "circle");
+          handle.setAttribute("fill", "#fff");
+          handle.setAttribute("stroke", "#6366f1");
+          handle.setAttribute("stroke-width", "2");
+          handle.setAttribute("r", "6");
+          handle.style.cursor = "nwse-resize";
+          handle.style.pointerEvents = "all";
+          const updateHandlePos = () => {
+            handle.setAttribute("cx", parseFloat(d.x) + parseFloat(d.size || 36) / 2);
+            handle.setAttribute("cy", parseFloat(d.y) + parseFloat(d.size || 36) / 2);
+          };
+          updateHandlePos();
+          handle.addEventListener("mousedown", (e) => {
+            e.stopPropagation();
+            const sX = e.clientX;
+            const initialSize = parseFloat(d.size || 36);
+            const preStickerSnap = getPageAnnotations();
+            let stickerRecorded = false;
+            const mv = (me) => {
+              const dx = me.clientX - sX;
+              if (!stickerRecorded && dx !== 0) {
+                stickerRecorded = true;
+                saveDrawingSnapshot(preStickerSnap);
+              }
+              d.size = Math.max(16, Math.min(120, initialSize + dx * 2)).toFixed(1);
+              el.setAttribute("font-size", d.size);
+              updateHandlePos();
+            };
+            const up = () => {
+              saveDrawings();
+              window.removeEventListener("mousemove", mv);
+              window.removeEventListener("mouseup", up);
+            };
+            window.addEventListener("mousemove", mv);
+            window.addEventListener("mouseup", up);
+          });
+          targetGroup.appendChild(handle);
+        }
+        if (activeTool === "cursor" && d.id === selectedDrawingId && (d.type === "line" || d.type === "arrow")) {
+          [1, 2].forEach((i) => {
+            const h = document.createElementNS(svgNS, "circle");
+            h.setAttribute("fill", "#fff");
+            h.setAttribute("stroke", "#6366f1");
+            h.setAttribute("stroke-width", "2");
+            h.setAttribute("r", "6");
+            h.style.cursor = "move";
+            h.style.pointerEvents = "all";
+            h.setAttribute("cx", d[`x${i}`]);
+            h.setAttribute("cy", d[`y${i}`]);
+            h.addEventListener("mousedown", (e) => {
+              e.stopPropagation();
+              const sX = e.clientX;
+              const sY = e.clientY;
+              const initValX = parseFloat(d[`x${i}`]);
+              const initValY = parseFloat(d[`y${i}`]);
+              const preEndSnap = getPageAnnotations();
+              let endRecorded = false;
+              const mv = (me) => {
+                if (!endRecorded && (me.clientX !== sX || me.clientY !== sY)) {
+                  endRecorded = true;
+                  saveDrawingSnapshot(preEndSnap);
+                }
+                d[`x${i}`] = (initValX + (me.clientX - sX)).toFixed(1);
+                d[`y${i}`] = (initValY + (me.clientY - sY)).toFixed(1);
+                h.setAttribute("cx", d[`x${i}`]);
+                h.setAttribute("cy", d[`y${i}`]);
+                if (d.type === "line") {
+                  el.setAttribute(`x${i}`, d[`x${i}`]);
+                  el.setAttribute(`y${i}`, d[`y${i}`]);
+                } else {
+                  el.childNodes[0].setAttribute(`x${i}`, d[`x${i}`]);
+                  el.childNodes[0].setAttribute(`y${i}`, d[`y${i}`]);
+                  updateArrowHead(el.childNodes[1], d);
+                }
+              };
+              const up = () => {
+                saveDrawings();
+                window.removeEventListener("mousemove", mv);
+                window.removeEventListener("mouseup", up);
+              };
+              window.addEventListener("mousemove", mv);
+              window.addEventListener("mouseup", up);
+            });
+            targetGroup.appendChild(h);
+          });
+        }
+      });
+      syncDrawingScrollTransforms();
+    }
+    return {
+      renderDrawings,
+      resetRenderCache: () => {
+        lastRenderedDrawingsKey = "";
+      }
+    };
+  }
+
+  // src/content/drawing-toolbar.js
+  function setupDrawingToolbar({
+    svg,
+    bar,
+    shadow,
+    lifecycleSignal,
+    annotationHistory,
+    getActiveTool,
+    setActiveTool,
+    setActiveColor,
+    getSelectedDrawingId,
+    setSelectedDrawingId,
+    getToolbarState,
+    setIsToolbarDragging,
+    getDrawings,
+    setDrawings,
+    getHighlights,
+    setHighlights,
+    getOnboardingPending,
+    getOnboardingDone,
+    getOnboardingTourActive,
+    startOnboardingTour,
+    getDeepWebpageSelection,
+    setLastPageRange,
+    addHighlight,
+    unwrapHighlights,
+    saveHighlights,
+    syncHighlightKeepAliveObserver,
+    saveDrawingSnapshot,
+    saveDrawings,
+    renderDrawings,
+    closeDropdowns,
+    measureToolbarExpandedSize,
+    getClampedToolbarCoords,
+    saveToolbarState,
+    toggleSidebar,
+    bindLongPressPlus,
+    createNote,
+    performUndo,
+    performRedo,
+    startScreenshotMode
+  }) {
+    const tools = bar.querySelectorAll(".db-tool[data-tool]");
+    const moreMenuBtn = bar.querySelector("#db-more-menu");
+    const setTool = (toolName) => {
+      setActiveTool(toolName);
+      tools.forEach((b) => {
+        if (b.dataset.tool === toolName) b.classList.add("active");
+        else b.classList.remove("active");
+      });
+      if (moreMenuBtn) {
+        moreMenuBtn.classList.toggle("active", toolName === "eraser" || toolName.startsWith("sticker-"));
+      }
+      const needsSurface = ["draw", "rect", "ellipse", "line", "eraser", "arrow", "blur"].includes(toolName) || toolName.startsWith("sticker-") || toolName.startsWith("censor-");
+      svg.style.pointerEvents = needsSurface ? "all" : "none";
+      svg.classList.toggle("wn-passthrough", !needsSurface);
+      svg.style.userSelect = needsSurface ? "none" : "auto";
+      svg.style.cursor = toolName === "cursor" ? "default" : toolName === "highlight" ? "text" : "crosshair";
+    };
+    let pendingHighlightSel = null;
+    tools.forEach((btn) => {
+      if (btn.dataset.tool === "highlight") {
+        btn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          const deep = getDeepWebpageSelection();
+          pendingHighlightSel = deep && deep.text && deep.text.trim() ? { range: deep.range ? deep.range.cloneRange() : null, text: deep.text, selection: deep.selection } : null;
+        });
+      }
+      btn.onclick = () => {
+        const toolName = btn.dataset.tool;
+        setTool(toolName);
+        if (toolName === "highlight" && pendingHighlightSel) {
+          const snap = pendingHighlightSel;
+          pendingHighlightSel = null;
+          setLastPageRange(snap.range);
+          addHighlight(snap.text);
+          try {
+            snap.selection?.removeAllRanges();
+          } catch (_) {
+          }
+        }
+      };
+    });
+    window.addEventListener("keydown", (e) => {
+      if (annotationHistory.handleKeydown(e)) return;
+      const path = e.composedPath ? e.composedPath() : [e.target];
+      if (path.some((n) => n && (n.tagName === "INPUT" || n.tagName === "TEXTAREA" || n.isContentEditable))) return;
+      if (e.key === "Escape") {
+        shadow?.querySelectorAll(".db-sub-menu").forEach((m) => m.classList.add("hidden"));
+        closeDropdowns();
+        if (getActiveTool() !== "cursor") {
+          setTool("cursor");
+        }
+      }
+      const selId = getSelectedDrawingId();
+      if ((e.key === "Delete" || e.key === "Backspace") && selId) {
+        e.preventDefault();
+        saveDrawingSnapshot();
+        setDrawings(getDrawings().filter((d) => d.id !== selId));
+        setSelectedDrawingId(null);
+        saveDrawings();
+        renderDrawings();
+      }
+    }, { capture: true, signal: lifecycleSignal });
+    const fullBar = bar.querySelector(".db-full");
+    const minIcon = bar.querySelector(".db-min-icon");
+    minIcon.onclick = () => {
+      if (minIcon.dataset.dragged === "true") {
+        minIcon.dataset.dragged = "false";
+        return;
+      }
+      const toolbarState = getToolbarState();
+      const { w, h } = measureToolbarExpandedSize(bar, toolbarState.vert);
+      bar.style.width = "40px";
+      bar.style.height = "40px";
+      bar.classList.remove("minimized");
+      void bar.offsetWidth;
+      const vis = getClampedToolbarCoords(w, h);
+      if (vis) {
+        bar.style.left = `${vis.x}px`;
+        bar.style.top = `${vis.y}px`;
+        bar.style.right = "auto";
+        bar.style.bottom = "auto";
+        bar.style.transform = "none";
+      }
+      bar.style.width = `${w}px`;
+      bar.style.height = `${h}px`;
+      setTimeout(() => {
+        if (!bar.classList.contains("minimized")) {
+          bar.style.width = "";
+          bar.style.height = "";
+        }
+      }, 600);
+      toolbarState.min = false;
+      saveToolbarState();
+      if (getOnboardingPending() && !getOnboardingDone() && !getOnboardingTourActive()) {
+        setTimeout(() => startOnboardingTour(), 360);
+      }
+    };
+    bar.querySelector(".db-btn-clear").onclick = () => {
+      if (confirm(t2("common.confirmClearDrawings"))) {
+        const cur = normUrl(location.href);
+        saveDrawingSnapshot();
+        setDrawings(getDrawings().filter((d) => normUrl(d.url) !== cur));
+        setHighlights(getHighlights().filter((h) => normUrl(h.url) !== cur));
+        unwrapHighlights();
+        saveHighlights();
+        syncHighlightKeepAliveObserver();
+        saveDrawings();
+        renderDrawings(true);
+      }
+    };
+    bar.querySelector(".db-btn-min").onclick = () => {
+      if (getActiveTool() !== "cursor") setTool("cursor");
+      bar.style.width = bar.offsetWidth + "px";
+      bar.style.height = bar.offsetHeight + "px";
+      void bar.offsetWidth;
+      getToolbarState().min = true;
+      bar.classList.add("minimized");
+      bar.style.width = "40px";
+      bar.style.height = "40px";
+      const vis = getClampedToolbarCoords(40, 40);
+      if (vis) {
+        bar.style.left = `${vis.x}px`;
+        bar.style.top = `${vis.y}px`;
+      }
+      saveToolbarState();
+    };
+    bar.querySelector(".db-toggle-dir").onclick = () => {
+      const toolbarState = getToolbarState();
+      const targetVert = !toolbarState.vert;
+      const { w, h } = measureToolbarExpandedSize(bar, targetVert);
+      toolbarState.vert = targetVert;
+      bar.querySelector(".db-toggle-dir").innerHTML = toolbarState.vert ? ICONS.horiz : ICONS.vert;
+      bar.classList.toggle("vertical", toolbarState.vert);
+      bar.querySelector(".db-btn-min").innerHTML = toolbarState.vert ? ICONS.up : ICONS.left;
+      const vis = getClampedToolbarCoords(w, h);
+      if (vis) {
+        bar.style.left = `${vis.x}px`;
+        bar.style.top = `${vis.y}px`;
+        bar.style.right = "auto";
+        bar.style.bottom = "auto";
+        bar.style.transform = "none";
+      }
+      saveToolbarState();
+    };
+    bar.querySelector(".db-btn-list").onclick = () => toggleSidebar();
+    bindLongPressPlus(
+      bar.querySelector(".db-btn-new"),
+      () => createNote({ x: 60, y: 120, scope: "page" }),
+      () => createNote({ x: 60, y: 120, scope: "global" })
+    );
+    bar.querySelector(".db-btn-undo").onclick = performUndo;
+    bar.querySelector(".db-btn-redo").onclick = performRedo;
+    bar.querySelector(".db-btn-screenshot").onclick = () => {
+      startScreenshotMode();
+    };
+    bar.querySelector(".db-btn-close").onclick = () => {
+      if (getActiveTool() !== "cursor") setTool("cursor");
+      getToolbarState().hidden = true;
+      saveToolbarState();
+      bar.style.display = "none";
+    };
+    const shapeMenuBtn = bar.querySelector("#db-shape-menu");
+    const shapePopup = bar.querySelector("#db-shape-popup");
+    const colorMenuBtn = bar.querySelector("#db-color-menu");
+    const colorPopup = bar.querySelector("#db-color-popup");
+    const morePopup = bar.querySelector("#db-more-popup");
+    const closeBarSubmenus = () => {
+      if (shapePopup) shapePopup.classList.add("hidden");
+      if (colorPopup) colorPopup.classList.add("hidden");
+      if (morePopup) morePopup.classList.add("hidden");
+    };
+    const positionSubmenu = (popup) => {
+      if (!popup) return;
+      popup.classList.remove("open-up", "open-left", "align-right");
+      const rect = bar.getBoundingClientRect();
+      if (getToolbarState().vert) {
+        if (rect.right > (window.innerWidth || 900) - 220) popup.classList.add("open-left");
+      } else {
+        if (rect.bottom > (window.innerHeight || 600) - 180) popup.classList.add("open-up");
+        if (rect.right > (window.innerWidth || 900) - 200) popup.classList.add("align-right");
+      }
+    };
+    if (shapeMenuBtn) shapeMenuBtn.onclick = (e) => {
+      e.stopPropagation();
+      const wasHidden = shapePopup.classList.contains("hidden");
+      closeBarSubmenus();
+      if (wasHidden) {
+        positionSubmenu(shapePopup);
+        shapePopup.classList.remove("hidden");
+      }
+      setTool(shapeMenuBtn.dataset.tool);
+    };
+    if (colorMenuBtn) colorMenuBtn.onclick = (e) => {
+      e.stopPropagation();
+      const wasHidden = colorPopup.classList.contains("hidden");
+      closeBarSubmenus();
+      if (wasHidden) {
+        positionSubmenu(colorPopup);
+        colorPopup.classList.remove("hidden");
+      }
+    };
+    if (moreMenuBtn) moreMenuBtn.onclick = (e) => {
+      e.stopPropagation();
+      const wasHidden = morePopup.classList.contains("hidden");
+      closeBarSubmenus();
+      if (wasHidden) {
+        positionSubmenu(morePopup);
+        morePopup.classList.remove("hidden");
+      }
+    };
+    shadow.addEventListener("click", closeBarSubmenus);
+    bar.querySelectorAll("#db-shape-popup .db-tool").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        shapeMenuBtn.innerHTML = btn.innerHTML;
+        shapeMenuBtn.dataset.tool = btn.dataset.tool;
+        closeBarSubmenus();
+      });
+    });
+    if (morePopup) {
+      morePopup.addEventListener("click", (e) => e.stopPropagation());
+      morePopup.querySelectorAll("[data-tool], .db-btn-clear, .db-toggle-dir, .db-btn-close").forEach((btn) => {
+        btn.addEventListener("click", () => closeBarSubmenus());
+      });
+    }
+    const setupDrag = (dragEl, isExpandedBar = false) => {
+      if (!dragEl) return;
+      let dragging = false;
+      let pointerId = null;
+      let sX = 0;
+      let sY = 0;
+      let oL = 0;
+      let oT = 0;
+      const finishDrag = () => {
+        if (!dragging) return;
+        const didDrag = dragEl.dataset.dragged === "true";
+        dragging = false;
+        setIsToolbarDragging(false);
+        bar.classList.remove("db-dragging");
+        if (pointerId !== null) {
+          try {
+            if (dragEl.hasPointerCapture?.(pointerId)) dragEl.releasePointerCapture(pointerId);
+          } catch (_) {
+          }
+        }
+        pointerId = null;
+        if (didDrag) {
+          bar.addEventListener("click", (ce) => ce.stopPropagation(), { once: true, capture: true });
+          saveToolbarState();
+        }
+      };
+      dragEl.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || !e.isPrimary) return;
+        if (isExpandedBar && e.target.closest(".db-sub-menu, .db-btn-new")) return;
+        const rect = bar.getBoundingClientRect();
+        dragging = true;
+        setIsToolbarDragging(true);
+        pointerId = e.pointerId;
+        sX = e.clientX;
+        sY = e.clientY;
+        oL = rect.left;
+        oT = rect.top;
+        dragEl.dataset.dragged = "false";
+      });
+      dragEl.addEventListener("pointermove", (e) => {
+        if (!dragging || e.pointerId !== pointerId) return;
+        if (typeof e.buttons === "number" && (e.buttons & 1) === 0) {
+          finishDrag();
+          return;
+        }
+        const dx = e.clientX - sX;
+        const dy = e.clientY - sY;
+        if (dragEl.dataset.dragged !== "true") {
+          if (Math.abs(dx) <= 5 && Math.abs(dy) <= 5) return;
+          dragEl.dataset.dragged = "true";
+          bar.classList.add("db-dragging");
+          bar.style.transform = "none";
+          bar.style.right = "auto";
+          bar.style.bottom = "auto";
+          bar.style.left = `${oL}px`;
+          bar.style.top = `${oT}px`;
+          try {
+            dragEl.setPointerCapture(pointerId);
+          } catch (_) {
+          }
+        }
+        const maxW = Math.max(0, (window.innerWidth || 900) - (bar.offsetWidth || 40));
+        const maxH = Math.max(0, (window.innerHeight || 600) - (bar.offsetHeight || 40));
+        const nx = Math.max(0, Math.min(oL + dx, maxW));
+        const ny = Math.max(0, Math.min(oT + dy, maxH));
+        bar.style.left = `${nx}px`;
+        bar.style.top = `${ny}px`;
+        const toolbarState = getToolbarState();
+        toolbarState.x = nx;
+        toolbarState.y = ny;
+      });
+      dragEl.addEventListener("pointerup", (e) => {
+        if (e.pointerId === pointerId) finishDrag();
+      });
+      dragEl.addEventListener("pointercancel", finishDrag);
+      dragEl.addEventListener("lostpointercapture", finishDrag);
+      window.addEventListener("blur", finishDrag, { signal: lifecycleSignal });
+    };
+    setupDrag(fullBar, true);
+    setupDrag(minIcon, false);
+    bar.querySelectorAll(".db-color").forEach((sw) => {
+      sw.onclick = (e) => {
+        e.stopPropagation();
+        const nextColor = sw.dataset.c;
+        setActiveColor(nextColor);
+        bar.querySelectorAll(".db-color").forEach((s) => {
+          s.classList.toggle("active", s === sw);
+        });
+        const dot = colorMenuBtn?.querySelector(".db-color-dot");
+        if (dot) dot.style.background = nextColor;
+        closeBarSubmenus();
+      };
+    });
+    let lastHlTriggerAt = 0;
+    const tryHighlightCurrentWebpageSelection = () => {
+      if (getActiveTool() !== "highlight") return false;
+      const deep = getDeepWebpageSelection();
+      if (!deep || !deep.range || !deep.text || !deep.text.trim()) return false;
+      lastHlTriggerAt = Date.now();
+      setLastPageRange(deep.range.cloneRange());
+      addHighlight(deep.text);
+      try {
+        deep.selection?.removeAllRanges();
+      } catch (_) {
+      }
+      return true;
+    };
+    const onHighlightPointerEnd = (e) => {
+      if (getActiveTool() !== "highlight") return;
+      const hostEl = document.querySelector("#webnote-shadow-host");
+      if (hostEl && (e.target === hostEl || hostEl.contains(e.target) || e.composedPath?.().includes(hostEl))) return;
+      if (Date.now() - lastHlTriggerAt < 50) return;
+      if (!tryHighlightCurrentWebpageSelection()) {
+        setTimeout(() => {
+          if (!tryHighlightCurrentWebpageSelection()) {
+            setTimeout(() => {
+              tryHighlightCurrentWebpageSelection();
+            }, 60);
+          }
+        }, 0);
+      }
+    };
+    window.addEventListener("mouseup", onHighlightPointerEnd, { capture: true, signal: lifecycleSignal });
+    window.addEventListener("pointerup", onHighlightPointerEnd, { capture: true, signal: lifecycleSignal });
+    return { setTool };
+  }
+
+  // src/content/drawing-surface.js
+  function setupDrawingSurface({
+    svg,
+    lifecycleSignal,
+    getActiveTool,
+    getActiveColor,
+    getSelectedDrawingId,
+    setSelectedDrawingId,
+    isEraserDragging,
+    setIsEraserDragging,
+    getDrawings,
+    scrollContainerCache,
+    collectElementsAtPointDeep,
+    removeHighlight,
+    saveDrawingSnapshot,
+    saveDrawings,
+    renderDrawings
+  }) {
+    const findHighlightAtPoint = (clientX, clientY) => {
+      const hits = collectElementsAtPointDeep(clientX, clientY);
+      for (const el of hits) {
+        const hlEl = el?.classList?.contains?.("webnote-hl") ? el : el?.closest?.(".webnote-hl");
+        if (hlEl && hlEl.dataset?.wn) return hlEl;
+      }
+      return null;
+    };
+    let isDrawing = false;
+    let currentShape = null;
+    let activePreviewGroup = null;
+    let activeScrollContainer = null;
+    let activeScrollSelector = null;
+    let startX = 0;
+    let startY = 0;
+    let pathData = "";
+    const getPointInContainer = (ev, container) => {
+      if (container && container.isConnected) {
+        const r = container.getBoundingClientRect();
+        return { x: ev.clientX - r.left + container.scrollLeft, y: ev.clientY - r.top + container.scrollTop };
+      }
+      const { x: winX, y: winY } = getWindowScrollOffset();
+      return { x: ev.clientX + winX, y: ev.clientY + winY };
+    };
+    svg.addEventListener("mousedown", (e) => {
+      const activeTool = getActiveTool();
+      if (activeTool === "eraser") {
+        setIsEraserDragging(true);
+        svg.style.pointerEvents = "none";
+        const hlEl = findHighlightAtPoint(e.clientX, e.clientY);
+        svg.style.pointerEvents = "all";
+        if (hlEl) {
+          removeHighlight(hlEl.dataset.wn);
+        }
+        return;
+      }
+      if (activeTool === "cursor") {
+        if (getSelectedDrawingId()) {
+          setSelectedDrawingId(null);
+          renderDrawings();
+        }
+        return;
+      }
+      const prevPe = svg.style.pointerEvents;
+      svg.style.pointerEvents = "none";
+      const hitContainer = findScrollContainerAtPoint(e.clientX, e.clientY);
+      svg.style.pointerEvents = prevPe;
+      const hitSelector = hitContainer ? getScrollContainerSelector(hitContainer) : null;
+      if (hitContainer && hitSelector) {
+        scrollContainerCache.set(hitSelector, hitContainer);
+      }
+      if (activeTool.startsWith("sticker-")) {
+        const emojiMap = {
+          "sticker-star": "⭐",
+          "sticker-thumb": "👍",
+          "sticker-heart": "❤️",
+          "sticker-check": "✅",
+          "sticker-cross": "❌",
+          "sticker-warn": "⚠️",
+          "sticker-idea": "💡",
+          "sticker-rocket": "🚀"
+        };
+        const emoji = emojiMap[activeTool] || "⭐";
+        saveDrawingSnapshot();
+        const ptS = getPointInContainer(e, hitContainer);
+        const d = {
+          id: Date.now().toString(),
+          url: normUrl(location.href),
+          type: "sticker",
+          text: emoji,
+          x: ptS.x.toFixed(1),
+          y: ptS.y.toFixed(1),
+          size: 36,
+          ...hitSelector ? { scrollSelector: hitSelector } : {}
+        };
+        getDrawings().push(d);
+        saveDrawings();
+        setSelectedDrawingId(d.id);
+        renderDrawings();
+        return;
+      }
+      if (!["draw", "rect", "ellipse", "line", "arrow", "blur"].includes(activeTool) && !activeTool.startsWith("censor-")) return;
+      isDrawing = true;
+      activeScrollContainer = hitContainer;
+      activeScrollSelector = hitSelector;
+      const pt0 = getPointInContainer(e, activeScrollContainer);
+      startX = pt0.x;
+      startY = pt0.y;
+      const svgNS = "http://www.w3.org/2000/svg";
+      activePreviewGroup = document.createElementNS(svgNS, "g");
+      if (activeScrollContainer && activeScrollContainer.isConnected) {
+        const r = activeScrollContainer.getBoundingClientRect();
+        activePreviewGroup.setAttribute("transform", `translate(${r.left - activeScrollContainer.scrollLeft}, ${r.top - activeScrollContainer.scrollTop})`);
+      } else {
+        const { x: winX, y: winY } = getWindowScrollOffset();
+        activePreviewGroup.setAttribute("transform", `translate(${-winX}, ${-winY})`);
+      }
+      svg.appendChild(activePreviewGroup);
+      if (activeTool === "blur" || activeTool.startsWith("censor-")) {
+        currentShape = document.createElementNS(svgNS, "rect");
+        currentShape.setAttribute("stroke", "#6366f1");
+        currentShape.setAttribute("stroke-width", "2");
+        currentShape.setAttribute("stroke-dasharray", "4 4");
+        currentShape.setAttribute("fill", "rgba(99, 102, 241, 0.1)");
+      } else {
+        currentShape = document.createElementNS(svgNS, activeTool === "draw" || activeTool === "line" || activeTool === "arrow" ? "path" : activeTool);
+        currentShape.setAttribute("stroke", getActiveColor());
+        currentShape.setAttribute("stroke-width", "4");
+        currentShape.setAttribute("fill", activeTool === "draw" || activeTool === "line" || activeTool === "arrow" ? "none" : "transparent");
+      }
+      if (activeTool === "draw" || activeTool === "line" || activeTool === "arrow") {
+        currentShape.setAttribute("stroke-linecap", "round");
+        currentShape.setAttribute("stroke-linejoin", "round");
+        pathData = `M ${startX} ${startY}`;
+        if (activeTool === "line" || activeTool === "arrow") pathData += ` L ${startX} ${startY}`;
+        currentShape.setAttribute("d", pathData);
+      }
+      activePreviewGroup.appendChild(currentShape);
+    });
+    svg.addEventListener("mousemove", (e) => {
+      const activeTool = getActiveTool();
+      if (activeTool === "eraser" && isEraserDragging()) {
+        svg.style.pointerEvents = "none";
+        const hlEl = findHighlightAtPoint(e.clientX, e.clientY);
+        svg.style.pointerEvents = "all";
+        if (hlEl) {
+          removeHighlight(hlEl.dataset.wn);
+        }
+        return;
+      }
+      if (!isDrawing || !currentShape) return;
+      const pt = getPointInContainer(e, activeScrollContainer);
+      const cx = pt.x;
+      const cy = pt.y;
+      if (activeTool === "draw") {
+        pathData += ` L ${cx} ${cy}`;
+        currentShape.setAttribute("d", pathData);
+      } else if (activeTool === "line" || activeTool === "arrow") {
+        pathData = `M ${startX} ${startY} L ${cx} ${cy}`;
+        if (activeTool === "arrow") {
+          const angle = Math.atan2(cy - startY, cx - startX);
+          const L = 15;
+          const alpha = 0.5;
+          const h1x = cx + L * Math.cos(angle + Math.PI - alpha);
+          const h1y = cy + L * Math.sin(angle + Math.PI - alpha);
+          const h2x = cx + L * Math.cos(angle + Math.PI + alpha);
+          const h2y = cy + L * Math.sin(angle + Math.PI + alpha);
+          pathData += ` M ${h1x} ${h1y} L ${cx} ${cy} L ${h2x} ${h2y}`;
+        }
+        currentShape.setAttribute("d", pathData);
+      } else if (activeTool === "rect" || activeTool === "blur" || activeTool.startsWith("censor-")) {
+        const x = Math.min(startX, cx);
+        const y = Math.min(startY, cy);
+        const w = Math.abs(cx - startX);
+        const h = Math.abs(cy - startY);
+        currentShape.setAttribute("x", x);
+        currentShape.setAttribute("y", y);
+        currentShape.setAttribute("width", w);
+        currentShape.setAttribute("height", h);
+      } else if (activeTool === "ellipse") {
+        const rx = Math.abs(cx - startX) / 2;
+        const ry = Math.abs(cy - startY) / 2;
+        const cxCenter = Math.min(startX, cx) + rx;
+        const cyCenter = Math.min(startY, cy) + ry;
+        currentShape.setAttribute("cx", cxCenter);
+        currentShape.setAttribute("cy", cyCenter);
+        currentShape.setAttribute("rx", rx);
+        currentShape.setAttribute("ry", ry);
+      }
+    });
+    window.addEventListener("mouseup", () => {
+      setIsEraserDragging(false);
+      if (!isDrawing) return;
+      isDrawing = false;
+      const cleanupPreview = () => {
+        if (activePreviewGroup) {
+          activePreviewGroup.remove();
+          activePreviewGroup = null;
+        } else if (currentShape) {
+          currentShape.remove();
+        }
+        currentShape = null;
+        activeScrollContainer = null;
+        activeScrollSelector = null;
+      };
+      if (!currentShape) {
+        cleanupPreview();
+        return;
+      }
+      const activeTool = getActiveTool();
+      const d = {
+        id: Date.now().toString(),
+        url: normUrl(location.href),
+        color: getActiveColor(),
+        type: activeTool === "draw" ? "path" : activeTool,
+        ...activeScrollSelector ? { scrollSelector: activeScrollSelector } : {}
+      };
+      if (activeTool === "draw") {
+        if (!pathData.includes("L")) {
+          cleanupPreview();
+          return;
+        }
+        d.data = pathData;
+      } else if (activeTool === "rect" || activeTool === "blur" || activeTool.startsWith("censor-")) {
+        d.x = currentShape.getAttribute("x");
+        d.y = currentShape.getAttribute("y");
+        d.w = currentShape.getAttribute("width");
+        d.h = currentShape.getAttribute("height");
+        if (d.w < 5 && d.h < 5) {
+          cleanupPreview();
+          return;
+        }
+      } else if (activeTool === "ellipse") {
+        d.cx = currentShape.getAttribute("cx");
+        d.cy = currentShape.getAttribute("cy");
+        d.rx = currentShape.getAttribute("rx");
+        d.ry = currentShape.getAttribute("ry");
+        if (d.rx < 5 && d.ry < 5) {
+          cleanupPreview();
+          return;
+        }
+      } else if (activeTool === "line" || activeTool === "arrow") {
+        d.type = activeTool;
+        const pts = pathData.split(" ");
+        d.x1 = pts[1];
+        d.y1 = pts[2];
+        d.x2 = pts[4];
+        d.y2 = pts[5];
+        if (d.x1 === d.x2 && d.y1 === d.y2) {
+          cleanupPreview();
+          return;
+        }
+      }
+      if (activeScrollContainer && d.scrollSelector) {
+        promoteDrawingIfCrossesContainer(d, activeScrollContainer);
+      }
+      cleanupPreview();
+      saveDrawingSnapshot();
+      getDrawings().push(d);
+      saveDrawings();
+      renderDrawings();
+    }, { signal: lifecycleSignal });
+  }
+
+  // src/content/editor/find-replace.js
+  function createFindReplaceController({
+    noteEl,
+    nb,
+    nbWrap,
+    getShadowSelection: getShadowSelection2,
+    pushHistory,
+    persist,
+    showToast: showToast2
+  }) {
+    const bar = noteEl.querySelector(".wn-findbar");
+    if (!bar) return null;
+    const findInp = bar.querySelector(".wn-find-inp");
+    const repRow = bar.querySelector(".wn-replace-row");
+    const repInp = bar.querySelector(".wn-rep-inp");
+    const countEl = bar.querySelector(".wn-find-count");
+    const prevBtn = bar.querySelector(".wn-find-prev");
+    const nextBtn = bar.querySelector(".wn-find-next");
+    const toggleRepBtn = bar.querySelector(".wn-find-toggle-rep");
+    const closeBtn = bar.querySelector(".wn-find-close");
+    const repOneBtn = bar.querySelector(".wn-rep-one");
+    const repAllBtn = bar.querySelector(".wn-rep-all");
+    let hlLayer = nbWrap ? nbWrap.querySelector(".wn-find-highlights") : null;
+    if (nbWrap && !hlLayer) {
+      hlLayer = document.createElement("div");
+      hlLayer.className = "wn-find-highlights";
+      hlLayer.setAttribute("aria-hidden", "true");
+      nbWrap.prepend(hlLayer);
+    }
+    let matches = [];
+    let currentIdx = -1;
+    let multiSelected = /* @__PURE__ */ new Set();
+    const clearHighlights = () => {
+      if (hlLayer) hlLayer.innerHTML = "";
+    };
+    const collectMatches = (query) => {
+      const out = [];
+      if (!query) return out;
+      const qLow = query.toLowerCase();
+      const lines = Array.from(nb.children);
+      for (const line of lines) {
+        if (isAtomicBlock(line)) continue;
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT, null);
+        let node;
+        while (node = walker.nextNode()) {
+          const parent = node.parentElement;
+          if (!parent) continue;
+          if (parent.closest(".wn-d-open, .wn-d-close, .wn-block-prefix, .wn-mathblk-preview, .wn-math-inline, .wn-math-block, .wn-comment-pill, .wn-todo-cb")) continue;
+          const txt = node.textContent || "";
+          if (!txt || txt === "​") continue;
+          const low = txt.toLowerCase();
+          let pos = 0;
+          while (pos <= low.length - qLow.length) {
+            const hit = low.indexOf(qLow, pos);
+            if (hit === -1) break;
+            const hitText = txt.slice(hit, hit + query.length);
+            if (!hitText.includes("​")) {
+              out.push({ node, start: hit, end: hit + query.length, line, tok: parent.closest(".wn-lp-token") });
+            }
+            pos = hit + Math.max(1, query.length);
+          }
+        }
+      }
+      return out;
+    };
+    const redraw = () => {
+      clearHighlights();
+      if (!hlLayer || bar.classList.contains("hidden") || !matches.length || !nbWrap) return;
+      const wrapRect = nbWrap.getBoundingClientRect();
+      const sTop = nbWrap.scrollTop;
+      const sLeft = nbWrap.scrollLeft;
+      const frag = document.createDocumentFragment();
+      matches.forEach((m, idx) => {
+        if (!m.node.isConnected) return;
+        try {
+          const r = document.createRange();
+          r.setStart(m.node, m.start);
+          r.setEnd(m.node, m.end);
+          const rects = r.getClientRects();
+          for (const rc of rects) {
+            if (rc.width <= 0 || rc.height <= 0) continue;
+            const box = document.createElement("div");
+            box.className = "wn-find-hl";
+            if (idx === currentIdx) box.classList.add("is-current");
+            else if (multiSelected.has(idx)) box.classList.add("is-multi");
+            box.style.top = `${rc.top - wrapRect.top + sTop}px`;
+            box.style.left = `${rc.left - wrapRect.left + sLeft}px`;
+            box.style.width = `${rc.width}px`;
+            box.style.height = `${rc.height}px`;
+            frag.appendChild(box);
+          }
+        } catch (_) {
+        }
+      });
+      hlLayer.appendChild(frag);
+    };
+    const updateCountBadge = () => {
+      if (!countEl) return;
+      if (!findInp.value) {
+        countEl.textContent = "0/0";
+      } else if (multiSelected.size > 1) {
+        countEl.textContent = t2("editor.findSelectedCount", { selected: multiSelected.size, total: matches.length });
+      } else {
+        countEl.textContent = matches.length ? `${currentIdx + 1}/${matches.length}` : "0/0";
+      }
+      if (repOneBtn) {
+        repOneBtn.textContent = multiSelected.size > 1 ? t2("editor.findReplaceSelected", { count: multiSelected.size }) : t2("editor.findReplaceOne");
+      }
+    };
+    const scrollToMatch = (m) => {
+      if (!m || !nbWrap || !m.node.isConnected) return;
+      try {
+        const r = document.createRange();
+        r.setStart(m.node, m.start);
+        r.setEnd(m.node, m.end);
+        const rc = r.getBoundingClientRect();
+        const wr = nbWrap.getBoundingClientRect();
+        if (rc.top < wr.top + 16) nbWrap.scrollTop -= wr.top - rc.top + 28;
+        else if (rc.bottom > wr.bottom - 16) nbWrap.scrollTop += rc.bottom - wr.bottom + 28;
+      } catch (_) {
+      }
+    };
+    const selectMatchInEditor = (m) => {
+      if (!m || !m.node.isConnected) return;
+      const sel = getShadowSelection2();
+      if (!sel) return;
+      const r = document.createRange();
+      r.setStart(m.node, m.start);
+      r.setEnd(m.node, m.end);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    };
+    const refresh = (keepSelection = false) => {
+      const q = findInp.value || "";
+      matches = collectMatches(q);
+      if (!matches.length) {
+        currentIdx = -1;
+        multiSelected.clear();
+      } else {
+        if (!keepSelection || currentIdx < 0 || currentIdx >= matches.length) {
+          currentIdx = 0;
+          multiSelected.clear();
+        }
+      }
+      updateCountBadge();
+      redraw();
+    };
+    const syncTokenMdAfterEdit = (tok) => {
+      if (!tok || !tok.isConnected) return;
+      const kind = tok.getAttribute("data-kind");
+      if (tok.classList.contains("is-src")) {
+        const spec2 = kind ? TOKEN_SPEC[kind] : null;
+        const body = tok.querySelector(".wn-tok-body");
+        if (spec2 && body) {
+          const inner = body.textContent.replace(/\u200B/g, "");
+          if (!inner) {
+            tok.remove();
+            return;
+          }
+          tok.setAttribute("data-md", spec2.open + inner + spec2.close);
+          if (kind === "mathblk") syncMathBlockLivePreview(tok);
+        }
+        return;
+      }
+      const txt = (tok.textContent || "").replace(/\u200B/g, "");
+      if (!txt) {
+        tok.remove();
+        return;
+      }
+      const spec = kind ? TOKEN_SPEC[kind] : null;
+      if (spec) {
+        tok.setAttribute("data-md", spec.open + txt + spec.close);
+      } else if (kind === "link") {
+        const a = tok.querySelector("a");
+        const href = a?.getAttribute("href") || "";
+        if (href) tok.setAttribute("data-md", `[${txt}](${href})`);
+      }
+    };
+    const replaceAtIndices = (indices, repText) => {
+      if (!indices.length) return 0;
+      pushHistory(true);
+      const touchedTokens = /* @__PURE__ */ new Set();
+      const sorted = [...indices].sort((a, b) => b - a);
+      let count = 0;
+      for (const idx of sorted) {
+        const m = matches[idx];
+        if (!m || !m.node.isConnected) continue;
+        const old = m.node.textContent || "";
+        m.node.textContent = old.slice(0, m.start) + repText + old.slice(m.end);
+        if (m.tok) touchedTokens.add(m.tok);
+        count++;
+      }
+      touchedTokens.forEach(syncTokenMdAfterEdit);
+      if (count > 0) persist(true);
+      return count;
+    };
+    const open = ({ showReplace = false, prefill = "", focusFind = true } = {}) => {
+      bar.classList.remove("hidden");
+      if (showReplace) repRow.classList.remove("hidden");
+      if (prefill) findInp.value = prefill;
+      refresh(false);
+      if (matches.length && currentIdx >= 0) scrollToMatch(matches[currentIdx]);
+      if (focusFind) {
+        findInp.focus();
+        findInp.select();
+      }
+    };
+    const close = () => {
+      bar.classList.add("hidden");
+      multiSelected.clear();
+      clearHighlights();
+      nb.focus({ preventScroll: true });
+    };
+    const step = (dir) => {
+      if (!matches.length) return;
+      multiSelected.clear();
+      currentIdx = (currentIdx + dir + matches.length) % matches.length;
+      updateCountBadge();
+      redraw();
+      scrollToMatch(matches[currentIdx]);
+    };
+    const handleCtrlD = () => {
+      const sel = getShadowSelection2();
+      if (!sel || sel.rangeCount === 0) return false;
+      const range = sel.getRangeAt(0);
+      if (!nb.contains(range.startContainer)) return false;
+      if (range.collapsed) {
+        const sc = range.startContainer;
+        if (sc.nodeType !== 3) return false;
+        const txt = sc.textContent || "";
+        const off = range.startOffset;
+        let start = off;
+        let end = off;
+        const isWordCh = (c) => /[a-zA-Z0-9_\u4e00-\u9fff]/.test(c);
+        while (start > 0 && isWordCh(txt[start - 1])) start--;
+        while (end < txt.length && isWordCh(txt[end])) end++;
+        if (start === end) return false;
+        const nr = document.createRange();
+        nr.setStart(sc, start);
+        nr.setEnd(sc, end);
+        sel.removeAllRanges();
+        sel.addRange(nr);
+        const word = nr.toString().replace(/\u200B/g, "");
+        if (!word) return false;
+        open({ showReplace: true, prefill: word, focusFind: false });
+        const hitIdx = matches.findIndex((m) => m.node === sc && m.start === start && m.end === end);
+        currentIdx = hitIdx >= 0 ? hitIdx : 0;
+        multiSelected = new Set(matches.length ? [currentIdx] : []);
+        updateCountBadge();
+        redraw();
+        return true;
+      }
+      const selText = range.toString().replace(/\u200B/g, "").trim();
+      if (!selText || selText.includes("\n")) return false;
+      if (bar.classList.contains("hidden") || findInp.value !== selText) {
+        open({ showReplace: true, prefill: selText, focusFind: false });
+        const hitIdx = matches.findIndex((m) => m.node === range.startContainer && m.start === range.startOffset);
+        currentIdx = hitIdx >= 0 ? hitIdx : 0;
+        multiSelected = new Set(matches.length ? [currentIdx] : []);
+        updateCountBadge();
+        redraw();
+        return true;
+      }
+      if (!matches.length) return true;
+      if (multiSelected.size === 0 && currentIdx >= 0) multiSelected.add(currentIdx);
+      let nextIdx = -1;
+      for (let stepOffset = 1; stepOffset <= matches.length; stepOffset++) {
+        const cand = (Math.max(0, currentIdx) + stepOffset) % matches.length;
+        if (!multiSelected.has(cand)) {
+          nextIdx = cand;
+          break;
+        }
+      }
+      if (nextIdx >= 0) {
+        currentIdx = nextIdx;
+        multiSelected.add(nextIdx);
+        selectMatchInEditor(matches[nextIdx]);
+        scrollToMatch(matches[nextIdx]);
+        updateCountBadge();
+        redraw();
+      } else {
+        showToast2(t2("editor.findSelectAllToast", { count: multiSelected.size }));
+      }
+      return true;
+    };
+    bar.addEventListener("mousedown", (e) => {
+      e.stopPropagation();
+    });
+    findInp.addEventListener("input", () => refresh(false));
+    findInp.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        step(e.shiftKey ? -1 : 1);
+      } else if ((e.ctrlKey || e.metaKey) && normalizeShortcutKey(e) === "h") {
+        e.preventDefault();
+        repRow.classList.remove("hidden");
+        repInp.focus();
+      }
+    });
+    repInp.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        repOneBtn.click();
+      }
+    });
+    prevBtn.addEventListener("click", () => step(-1));
+    nextBtn.addEventListener("click", () => step(1));
+    toggleRepBtn.addEventListener("click", () => {
+      repRow.classList.toggle("hidden");
+      if (!repRow.classList.contains("hidden")) repInp.focus();
+    });
+    closeBtn.addEventListener("click", close);
+    repOneBtn.addEventListener("click", () => {
+      if (!matches.length) return;
+      const targets = multiSelected.size > 1 ? Array.from(multiSelected) : currentIdx >= 0 ? [currentIdx] : [0];
+      const replaced = replaceAtIndices(targets, repInp.value || "");
+      multiSelected.clear();
+      refresh(true);
+      if (replaced > 1) showToast2(t2("editor.findReplacedCount", { count: replaced }));
+    });
+    repAllBtn.addEventListener("click", () => {
+      if (!matches.length) return;
+      const all = matches.map((_, i) => i);
+      const replaced = replaceAtIndices(all, repInp.value || "");
+      multiSelected.clear();
+      refresh(false);
+      if (replaced > 0) showToast2(t2("editor.findReplacedAllCount", { count: replaced }));
+    });
+    return {
+      open,
+      close,
+      isOpen: () => !bar.classList.contains("hidden"),
+      refresh: () => {
+        if (!bar.classList.contains("hidden")) refresh(true);
+      },
+      redraw,
+      handleCtrlD
+    };
+  }
+
+  // src/content/editor/pointer-gestures.js
+  function bindEditorPointerGestures(nb, ctx) {
+    const {
+      allSel,
+      persist,
+      pushHistory,
+      focusTableCell,
+      ensureTrailingEditableLine,
+      recordCaretLine,
+      copyTableBlockToClipboard,
+      selectWholeTableBlock,
+      cutWholeTableBlock,
+      moveAtomicBlockVertically,
+      clearAtomicSelections,
+      closeRichContextMenu,
+      openTableHandleMenu,
+      moveTableColTo: moveTableColTo2,
+      moveTableRowTo: moveTableRowTo2
+    } = ctx;
+    nb.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      allSel.clear();
+      const tblBlockHandle = e.target.closest ? e.target.closest(".wn-tbl-block-handle") : null;
+      if (tblBlockHandle) {
+        e.preventDefault();
+        e.stopPropagation();
+        hideTableTooltip();
+        const tblBlock = tblBlockHandle.closest(".wn-table-block");
+        const tableEl = tblBlock?.querySelector("table.wn-tbl");
+        if (!tblBlock || !tableEl) return;
+        const wasSelected = tblBlock.classList.contains("is-selected");
+        const ctxPayload = {
+          nb,
+          persist,
+          pushHistory,
+          focusTableCell,
+          ensureTrailingEditableLine,
+          recordCaretLine,
+          copyTableBlockToClipboard,
+          selectWholeTableBlock,
+          cutWholeTableBlock,
+          moveAtomicBlockVertically
+        };
+        const pid2 = e.pointerId;
+        const startX2 = e.clientX;
+        const startY2 = e.clientY;
+        let dragging2 = false;
+        let dropTarget2 = null;
+        let dropPos2 = "after";
+        const clearTblBlockDropIndicators = () => {
+          nb.querySelectorAll(".wn-drop-before, .wn-drop-after").forEach((el) => {
+            el.classList.remove("wn-drop-before", "wn-drop-after");
+          });
+        };
+        const onMove2 = (me) => {
+          if (me.pointerId !== pid2) return;
+          if (typeof me.buttons === "number" && (me.buttons & 1) === 0) {
+            onEnd2();
+            return;
+          }
+          if (!dragging2) {
+            if (Math.hypot(me.clientX - startX2, me.clientY - startY2) < 5) return;
+            dragging2 = true;
+            closeRichContextMenu();
+            selectWholeTableBlock(tblBlock);
+            tblBlockHandle.classList.add("is-dragging");
+            tblBlock.classList.add("is-dragging");
+          }
+          clearTblBlockDropIndicators();
+          dropTarget2 = null;
+          const lines = Array.from(nb.children).filter((c) => c !== tblBlock);
+          for (const ln of lines) {
+            const r = ln.getBoundingClientRect();
+            if (me.clientY <= r.bottom) {
+              dropTarget2 = ln;
+              dropPos2 = me.clientY < r.top + r.height / 2 ? "before" : "after";
+              ln.classList.add(dropPos2 === "before" ? "wn-drop-before" : "wn-drop-after");
+              break;
+            }
+          }
+          if (!dropTarget2 && lines.length > 0) {
+            dropTarget2 = lines[lines.length - 1];
+            dropPos2 = "after";
+            dropTarget2.classList.add("wn-drop-after");
+          }
+        };
+        const onEnd2 = () => {
+          window.removeEventListener("pointermove", onMove2, true);
+          window.removeEventListener("pointerup", onEnd2, true);
+          window.removeEventListener("pointercancel", onEnd2, true);
+          clearTblBlockDropIndicators();
+          tblBlock.classList.remove("is-dragging");
+          clearTableSelectionHighlights();
+          if (dragging2) {
+            if (dropTarget2 && dropTarget2.parentNode === nb && dropTarget2 !== tblBlock) {
+              pushHistory(true);
+              if (dropPos2 === "before") dropTarget2.before(tblBlock);
+              else dropTarget2.after(tblBlock);
+              ensureTrailingEditableLine();
+              selectWholeTableBlock(tblBlock);
+              requestAnimationFrame(() => syncTableHandles(tblBlock));
+              persist(true);
+            } else {
+              selectWholeTableBlock(tblBlock);
+            }
+          } else {
+            selectWholeTableBlock(tblBlock);
+            if (wasSelected) {
+              const firstCell = tableEl.querySelector("th, td");
+              if (firstCell) openTableHandleMenu("table", tblBlockHandle, firstCell, ctxPayload);
+            }
+          }
+        };
+        window.addEventListener("pointermove", onMove2, true);
+        window.addEventListener("pointerup", onEnd2, true);
+        window.addEventListener("pointercancel", onEnd2, true);
+        return;
+      }
+      const tblColHandle = e.target.closest ? e.target.closest(".wn-tbl-col-handle") : null;
+      const tblRowHandle = e.target.closest ? e.target.closest(".wn-tbl-row-handle") : null;
+      if (tblColHandle || tblRowHandle) {
+        e.preventDefault();
+        e.stopPropagation();
+        hideTableTooltip();
+        const tblBlock = (tblColHandle || tblRowHandle).closest(".wn-table-block");
+        const tableEl = tblBlock?.querySelector("table.wn-tbl");
+        if (!tblBlock || !tableEl) return;
+        const ctxPayload = {
+          nb,
+          persist,
+          pushHistory,
+          focusTableCell,
+          ensureTrailingEditableLine,
+          recordCaretLine,
+          copyTableBlockToClipboard
+        };
+        const pid2 = e.pointerId;
+        const startX2 = e.clientX;
+        const startY2 = e.clientY;
+        let dragging2 = false;
+        if (tblColHandle) {
+          const srcCol = Number(tblColHandle.dataset.colIdx);
+          const colCount = tableEl.querySelectorAll("thead tr th").length;
+          let targetCol = srcCol;
+          const onMove2 = (me) => {
+            if (me.pointerId !== pid2) return;
+            if (typeof me.buttons === "number" && (me.buttons & 1) === 0) {
+              onEnd2();
+              return;
+            }
+            if (!dragging2) {
+              if (Math.abs(me.clientX - startX2) < 5) return;
+              dragging2 = true;
+              closeRichContextMenu();
+              tblColHandle.classList.add("is-dragging");
+              tableEl.querySelectorAll("tr").forEach((tr) => tr.children[srcCol]?.classList.add("wn-col-dragging"));
+            }
+            const ths = Array.from(tableEl.querySelectorAll("thead tr th"));
+            const tblRect = tableEl.getBoundingClientRect();
+            let ins = colCount - 1;
+            let dropX = tblRect.right;
+            for (let i = 0; i < ths.length; i++) {
+              const r = ths[i].getBoundingClientRect();
+              const mid = r.left + r.width / 2;
+              if (me.clientX < mid) {
+                ins = i > srcCol ? i - 1 : i;
+                dropX = r.left;
+                break;
+              }
+              if (i === ths.length - 1) {
+                ins = colCount - 1;
+                dropX = r.right;
+              }
+            }
+            targetCol = Math.max(0, Math.min(colCount - 1, ins));
+            showTableDropLine("vertical", dropX, tblRect.top, tblRect.height);
+          };
+          const onEnd2 = () => {
+            window.removeEventListener("pointermove", onMove2, true);
+            window.removeEventListener("pointerup", onEnd2, true);
+            window.removeEventListener("pointercancel", onEnd2, true);
+            hideTableDropLine();
+            clearTableSelectionHighlights();
+            if (dragging2) {
+              if (targetCol !== srcCol) moveTableColTo2(tblBlock, srcCol, targetCol, ctxPayload);
+            } else {
+              const thCell = tableEl.querySelectorAll("thead tr th")[srcCol];
+              if (thCell) openTableHandleMenu("col", tblColHandle, thCell, ctxPayload);
+            }
+          };
+          window.addEventListener("pointermove", onMove2, true);
+          window.addEventListener("pointerup", onEnd2, true);
+          window.addEventListener("pointercancel", onEnd2, true);
+          return;
+        }
+        if (tblRowHandle) {
+          const rowType = tblRowHandle.dataset.rowType;
+          const srcRow = Number(tblRowHandle.dataset.rowIdx);
+          const bodyRows = Array.from(tableEl.querySelectorAll("tbody tr"));
+          let targetRow = srcRow;
+          const onMove2 = (me) => {
+            if (me.pointerId !== pid2 || rowType !== "body" || bodyRows.length < 2) return;
+            if (typeof me.buttons === "number" && (me.buttons & 1) === 0) {
+              onEnd2();
+              return;
+            }
+            if (!dragging2) {
+              if (Math.abs(me.clientY - startY2) < 5) return;
+              dragging2 = true;
+              closeRichContextMenu();
+              tblRowHandle.classList.add("is-dragging");
+              bodyRows[srcRow]?.classList.add("wn-row-dragging");
+            }
+            const tbodyRect = tableEl.querySelector("tbody")?.getBoundingClientRect() || tableEl.getBoundingClientRect();
+            let ins = bodyRows.length - 1;
+            let dropY = tbodyRect.bottom;
+            for (let i = 0; i < bodyRows.length; i++) {
+              const r = bodyRows[i].getBoundingClientRect();
+              const mid = r.top + r.height / 2;
+              if (me.clientY < mid) {
+                ins = i > srcRow ? i - 1 : i;
+                dropY = r.top;
+                break;
+              }
+              if (i === bodyRows.length - 1) {
+                ins = bodyRows.length - 1;
+                dropY = r.bottom;
+              }
+            }
+            targetRow = Math.max(0, Math.min(bodyRows.length - 1, ins));
+            showTableDropLine("horizontal", tbodyRect.left, dropY, tbodyRect.width);
+          };
+          const onEnd2 = () => {
+            window.removeEventListener("pointermove", onMove2, true);
+            window.removeEventListener("pointerup", onEnd2, true);
+            window.removeEventListener("pointercancel", onEnd2, true);
+            hideTableDropLine();
+            clearTableSelectionHighlights();
+            if (dragging2 && rowType === "body") {
+              if (targetRow !== srcRow) moveTableRowTo2(tblBlock, srcRow, targetRow, ctxPayload);
+            } else {
+              const rowTr = rowType === "head" ? tableEl.querySelector("thead tr") : bodyRows[srcRow];
+              const firstCell = rowTr?.querySelector("th, td");
+              if (firstCell) openTableHandleMenu("row", tblRowHandle, firstCell, ctxPayload);
+            }
+          };
+          window.addEventListener("pointermove", onMove2, true);
+          window.addEventListener("pointerup", onEnd2, true);
+          window.addEventListener("pointercancel", onEnd2, true);
+          return;
+        }
+      }
+      const handle = e.target.closest ? e.target.closest(".wn-img-resize") : null;
+      if (handle) {
+        e.preventDefault();
+        e.stopPropagation();
+        const imgItem2 = handle.closest(".wn-img-item") || handle.closest(".wn-img-block");
+        const frame2 = imgItem2?.querySelector(".wn-img-frame");
+        if (!imgItem2 || !frame2) return;
+        clearAtomicSelections();
+        imgItem2.classList.add("is-selected");
+        const startX2 = e.clientX;
+        const startW = frame2.getBoundingClientRect().width;
+        const maxW = Math.max(120, nb.clientWidth - 16);
+        const pid2 = e.pointerId;
+        let active = true;
+        try {
+          handle.setPointerCapture(pid2);
+        } catch (_) {
+        }
+        const onMove2 = (me) => {
+          if (!active || me.pointerId !== pid2) return;
+          if (typeof me.buttons === "number" && (me.buttons & 1) === 0) {
+            onEnd2();
+            return;
+          }
+          const nw = Math.max(60, Math.min(maxW, Math.round(startW + (me.clientX - startX2))));
+          frame2.style.width = `${nw}px`;
+          imgItem2.setAttribute("data-width", String(nw));
+          if (imgItem2.classList.contains("wn-img-item")) imgItem2.style.flex = "0 0 auto";
+        };
+        const onEnd2 = () => {
+          if (!active) return;
+          active = false;
+          try {
+            if (handle.hasPointerCapture?.(pid2)) handle.releasePointerCapture(pid2);
+          } catch (_) {
+          }
+          window.removeEventListener("pointermove", onMove2, true);
+          window.removeEventListener("pointerup", onEnd2, true);
+          window.removeEventListener("pointercancel", onEnd2, true);
+          persist(true);
+        };
+        window.addEventListener("pointermove", onMove2, true);
+        window.addEventListener("pointerup", onEnd2, true);
+        window.addEventListener("pointercancel", onEnd2, true);
+        return;
+      }
+      if (e.target.closest && e.target.closest(".wn-img-btn")) return;
+      const frame = e.target.closest ? e.target.closest(".wn-img-frame") : null;
+      if (!frame) return;
+      const imgItem = frame.closest(".wn-img-item") || frame.closest(".wn-img-block");
+      const srcBlock = frame.closest(".wn-img-block");
+      if (!imgItem || !srcBlock) return;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const pid = e.pointerId;
+      let dragging = false;
+      let dropTarget = null;
+      let dropTargetItem = null;
+      let dropPos = "after";
+      const clearDropIndicators = () => {
+        nb.querySelectorAll(".wn-drop-before, .wn-drop-after, .wn-drop-left, .wn-drop-right").forEach((el) => {
+          el.classList.remove("wn-drop-before", "wn-drop-after", "wn-drop-left", "wn-drop-right");
+        });
+      };
+      const onMove = (me) => {
+        if (me.pointerId !== pid) return;
+        if (typeof me.buttons === "number" && (me.buttons & 1) === 0) {
+          onEnd();
+          return;
+        }
+        if (!dragging) {
+          if (Math.hypot(me.clientX - startX, me.clientY - startY) < 6) return;
+          dragging = true;
+          imgItem.classList.add("is-dragging");
+        }
+        clearDropIndicators();
+        dropTarget = null;
+        dropTargetItem = null;
+        const allItems = Array.from(nb.querySelectorAll(".wn-img-item")).filter((it) => it !== imgItem);
+        for (const candidate of allItems) {
+          const candFrame = candidate.querySelector(".wn-img-frame") || candidate;
+          const r = candFrame.getBoundingClientRect();
+          if (me.clientY >= r.top + r.height * 0.14 && me.clientY <= r.bottom - r.height * 0.14 && me.clientX >= r.left - 18 && me.clientX <= r.right + 18) {
+            dropTargetItem = candidate;
+            dropPos = me.clientX < r.left + r.width / 2 ? "left" : "right";
+            candidate.classList.add(dropPos === "left" ? "wn-drop-left" : "wn-drop-right");
+            return;
+          }
+        }
+        const srcSiblingsCount = srcBlock.querySelectorAll(":scope > .wn-img-item").length;
+        const lines = Array.from(nb.children).filter((c) => !(c === srcBlock && srcSiblingsCount <= 1));
+        for (const ln of lines) {
+          const r = ln.getBoundingClientRect();
+          if (me.clientY <= r.bottom) {
+            dropTarget = ln;
+            dropPos = me.clientY < r.top + r.height / 2 ? "before" : "after";
+            ln.classList.add(dropPos === "before" ? "wn-drop-before" : "wn-drop-after");
+            break;
+          }
+        }
+        if (!dropTarget && lines.length > 0) {
+          dropTarget = lines[lines.length - 1];
+          dropPos = "after";
+          dropTarget.classList.add("wn-drop-after");
+        }
+      };
+      const onEnd = () => {
+        window.removeEventListener("pointermove", onMove, true);
+        window.removeEventListener("pointerup", onEnd, true);
+        window.removeEventListener("pointercancel", onEnd, true);
+        clearDropIndicators();
+        if (dragging) {
+          imgItem.classList.remove("is-dragging");
+          if (dropTargetItem && dropTargetItem.isConnected) {
+            const destBlock = dropTargetItem.closest(".wn-img-block");
+            if (destBlock) {
+              pushHistory(true);
+              if (dropPos === "left") dropTargetItem.before(imgItem);
+              else dropTargetItem.after(imgItem);
+              const halfMax = Math.max(120, Math.floor((nb.clientWidth - 24) * 0.55));
+              destBlock.querySelectorAll(":scope > .wn-img-item").forEach((it) => {
+                const wAttr = Number(it.getAttribute("data-width") || 0);
+                if (wAttr > halfMax) {
+                  it.removeAttribute("data-width");
+                  it.style.flex = "";
+                  const fr = it.querySelector(".wn-img-frame");
+                  if (fr) fr.style.width = "";
+                }
+              });
+              syncImageBlockLayout(destBlock);
+              if (srcBlock !== destBlock) syncImageBlockLayout(srcBlock);
+              ensureTrailingEditableLine();
+              persist(true);
+            }
+          } else if (dropTarget && dropTarget.parentNode === nb) {
+            pushHistory(true);
+            const remaining = srcBlock.querySelectorAll(":scope > .wn-img-item").length;
+            let movingEl = srcBlock;
+            if (remaining > 1 && imgItem.classList.contains("wn-img-item")) {
+              const newRow = document.createElement("div");
+              newRow.className = "wn-line wn-img-block";
+              newRow.setAttribute("data-block", "image");
+              newRow.setAttribute("contenteditable", "false");
+              newRow.setAttribute("tabindex", "-1");
+              newRow.appendChild(imgItem);
+              syncImageBlockLayout(newRow);
+              syncImageBlockLayout(srcBlock);
+              movingEl = newRow;
+            }
+            if (movingEl !== dropTarget) {
+              if (dropPos === "before") dropTarget.before(movingEl);
+              else dropTarget.after(movingEl);
+            }
+            ensureTrailingEditableLine();
+            persist(true);
+          }
+        }
+      };
+      window.addEventListener("pointermove", onMove, true);
+      window.addEventListener("pointerup", onEnd, true);
+      window.addEventListener("pointercancel", onEnd, true);
+    });
+  }
+
   // src/content/editor/source-markers.js
   function parseListShortcut(text) {
     if (text === "- ") return { block: "ul", num: "" };
@@ -10433,227 +13276,2702 @@ ${clipMd}` : clipMd;
     persist(true);
   }
 
-  // src/content/editor/selection-ops.js
-  function serializeSelectionToMarkdown(nb, range) {
-    if (!range || range.collapsed) return "";
-    const allLines = Array.from(nb.children);
-    const startLine = getLineOfNode(nb, range.startContainer) || allLines[0];
-    const endLine = getLineOfNode(nb, range.endContainer) || allLines[allLines.length - 1];
-    const sIdx = allLines.indexOf(startLine);
-    const eIdx = allLines.indexOf(endLine);
-    if (sIdx < 0 || eIdx < 0) return serializeInlineNodes(range.cloneContents());
-    const getBlockPrefix = (lineEl) => {
-      const blk = lineEl.getAttribute("data-block") || "p";
-      const indent = "  ".repeat(Number(lineEl.getAttribute("data-indent") || 0));
-      if (/^h[1-6]$/.test(blk)) return `${"#".repeat(Number(blk[1]))} `;
-      if (blk === "quote") return "> ";
-      if (blk === "ul") return `${indent}- `;
-      if (blk === "ol") return `${indent}${lineEl.getAttribute("data-ol-num") || "1"}. `;
-      if (blk === "todo") return `${indent}- [${lineEl.getAttribute("data-checked") === "true" ? "x" : " "}] `;
-      return "";
-    };
-    const isAtLineStart = (lineEl, container, offset) => {
-      if (isAtomicBlock(lineEl) || container === nb) return true;
-      const root = lineEl.getAttribute("data-block") === "todo" ? lineEl.querySelector(".wn-todo-text") || lineEl : lineEl;
+  // src/content/editor/caret-history.js
+  function createEditorCaretHistory({
+    nb,
+    note,
+    allSel,
+    getShadowSelection: getShadowSelection2,
+    ensureTrailingEditableLine,
+    wireAllCodeBlocks,
+    cleanupZombieTokens,
+    saveNote,
+    updateSidebarList
+  }) {
+    const historyUndo = [{ md: note.content || "", caret: { lineIdx: 0, offset: 0, atEnd: true } }];
+    const historyRedo = [];
+    let histTimer = null;
+    let lastHistCommitTs = 0;
+    let lastCaretLineIdx = -1;
+    let lastCaretPos = null;
+    function captureCaretPosition() {
+      const sel = getShadowSelection2();
+      if (!sel || sel.rangeCount === 0) {
+        return { lineIdx: Math.max(0, lastCaretLineIdx), offset: 0, atEnd: true };
+      }
+      const range = sel.getRangeAt(0);
+      const line = getLineOfNode(nb, range.startContainer);
+      if (!line) return { lineIdx: Math.max(0, lastCaretLineIdx), offset: 0, atEnd: true };
+      const lineIdx = Array.prototype.indexOf.call(nb.children, line);
+      const root = line.getAttribute("data-block") === "todo" ? line.querySelector(".wn-todo-text") || line : line;
       try {
+        const sourcePrefix = line.querySelector(":scope > .wn-block-prefix");
+        if (sourcePrefix?.contains(range.startContainer)) {
+          return { lineIdx: Math.max(0, lineIdx), offset: 0, atEnd: false };
+        }
         const pre = document.createRange();
         pre.selectNodeContents(root);
-        const sourcePrefix = root === lineEl ? lineEl.querySelector(":scope > .wn-block-prefix") : null;
-        if (sourcePrefix) pre.setStartAfter(sourcePrefix);
-        pre.setEnd(container, offset);
-        return pre.toString().replace(/\u200B/g, "").length === 0;
+        if (sourcePrefix && root === line) pre.setStartAfter(sourcePrefix);
+        pre.setEnd(range.startContainer, range.startOffset);
+        const offset = pre.toString().replace(/\u200B/g, "").length;
+        return { lineIdx: Math.max(0, lineIdx), offset, atEnd: false };
       } catch (_) {
-        return false;
+        return { lineIdx: Math.max(0, lineIdx), offset: 0, atEnd: true };
       }
-    };
-    const isAtLineEnd = (lineEl, container, offset) => {
-      if (isAtomicBlock(lineEl) || container === nb) return true;
-      const root = lineEl.getAttribute("data-block") === "todo" ? lineEl.querySelector(".wn-todo-text") || lineEl : lineEl;
-      try {
-        const post = document.createRange();
-        post.selectNodeContents(root);
-        post.setStart(container, offset);
-        return post.toString().replace(/\u200B/g, "").length === 0;
-      } catch (_) {
-        return false;
-      }
-    };
-    if (sIdx === eIdx) {
-      if (isAtomicBlock(startLine)) {
-        if (startLine.getAttribute("data-block") === "table") {
-          const tblCell = (range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement)?.closest?.(".wn-tbl th, .wn-tbl td");
-          if (tblCell) return range.toString().replace(/\u200B/g, "");
-        }
-        return serializeLineToMarkdown(startLine);
-      }
-      const atStart = isAtLineStart(startLine, range.startContainer, range.startOffset);
-      const atEnd = isAtLineEnd(startLine, range.endContainer, range.endOffset);
-      const inner = serializeInlineNodes(range.cloneContents());
-      if (atStart && atEnd) {
-        if (startLine.getAttribute("data-block") === "caption") return `<small>${inner}</small>`;
-        return getBlockPrefix(startLine) + inner;
-      }
-      return inner;
     }
-    const outLines = [];
-    for (let idx = sIdx; idx <= eIdx; idx++) {
-      const lineEl = allLines[idx];
-      if (isAtomicBlock(lineEl)) {
-        outLines.push(serializeLineToMarkdown(lineEl));
-        continue;
-      }
-      if (idx > sIdx && idx < eIdx) {
-        outLines.push(serializeLineToMarkdown(lineEl));
-        continue;
-      }
-      const root = lineEl.getAttribute("data-block") === "todo" ? lineEl.querySelector(".wn-todo-text") || lineEl : lineEl;
-      const subR = document.createRange();
-      subR.selectNodeContents(root);
-      if (idx === sIdx) {
-        try {
-          subR.setStart(range.startContainer, range.startOffset);
-        } catch (_) {
-        }
-        const inner = serializeInlineNodes(subR.cloneContents());
-        const atStart = isAtLineStart(lineEl, range.startContainer, range.startOffset);
-        outLines.push((atStart ? getBlockPrefix(lineEl) : "") + inner);
+    function recordCaretLine(lineEl, opts = null) {
+      if (!lineEl || lineEl.parentNode !== nb) return;
+      const idx = Array.prototype.indexOf.call(nb.children, lineEl);
+      if (idx < 0) return;
+      deactivateInactiveLines(nb, lineEl);
+      lineEl.classList.add("is-active");
+      lastCaretLineIdx = idx;
+      syncBlockSourcePrefix(lineEl, true);
+      if (opts && typeof opts.offset === "number") {
+        lastCaretPos = { lineIdx: idx, offset: Math.max(0, opts.offset), atEnd: !!opts.atEnd };
       } else {
-        try {
-          subR.setEnd(range.endContainer, range.endOffset);
-        } catch (_) {
-        }
-        const inner = serializeInlineNodes(subR.cloneContents());
-        outLines.push(getBlockPrefix(lineEl) + inner);
+        lastCaretPos = { lineIdx: idx, offset: 0, atEnd: opts ? !!opts.atEnd : true };
       }
     }
-    return outLines.join("\n").replace(/\u00A0/g, " ");
-  }
-  function deleteNonCollapsedSelectionSafely(nb, range, ctx, { skipHistory = false, skipPersist = false } = {}) {
-    if (!range || range.collapsed) return false;
-    const {
-      pushHistory,
-      persist,
-      getShadowSelection: getShadowSelection2,
-      ensureTrailingEditableLine,
-      syncLastCaretFromSelection
-    } = ctx;
-    if (!skipHistory) pushHistory(true);
-    let startLine = range.startContainer === nb ? nb.children[Math.min(range.startOffset, Math.max(0, nb.children.length - 1))] || nb.firstElementChild : getLineOfNode(nb, range.startContainer);
-    let endLine = range.endContainer === nb ? nb.children[Math.max(0, Math.min(range.endOffset - 1, nb.children.length - 1))] || nb.lastElementChild : getLineOfNode(nb, range.endContainer);
-    if (!startLine || !endLine) {
-      nb.innerHTML = "";
-      const p = createLineElement("");
-      nb.appendChild(p);
-      placeCaretInside(p, false);
-      if (!skipPersist) persist(true);
-      return true;
+    function restoreCaretPosition(caret) {
+      if (!nb.children.length) return;
+      const idx = Math.max(0, Math.min(caret?.lineIdx ?? nb.children.length - 1, nb.children.length - 1));
+      const line = nb.children[idx];
+      if (!line || isAtomicBlock(line)) {
+        const fallback = nb.lastElementChild;
+        if (fallback && !isAtomicBlock(fallback)) placeCaretInside(fallback, true);
+        return;
+      }
+      deactivateInactiveLines(nb, line);
+      line.classList.add("is-active");
+      recordCaretLine(line);
+      const root = line.getAttribute("data-block") === "todo" ? line.querySelector(".wn-todo-text") || line : line;
+      const sourcePrefix = line.querySelector(":scope > .wn-block-prefix");
+      if (!caret || caret.atEnd) {
+        placeCaretInside(root, true);
+        return;
+      }
+      const sel = getShadowSelection2();
+      if (!sel) return;
+      const target = Math.max(0, caret.offset || 0);
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+      let acc = 0;
+      let node;
+      while (node = walker.nextNode()) {
+        if (node.parentElement?.closest?.(".wn-block-prefix")) continue;
+        const txt = node.textContent || "";
+        let cleanLen = 0;
+        for (let i = 0; i < txt.length; i++) {
+          if (txt[i] !== "​") cleanLen++;
+        }
+        if (acc + cleanLen >= target) {
+          let need = target - acc;
+          let domOff = 0;
+          while (domOff < txt.length && need > 0) {
+            if (txt[domOff] !== "​") need--;
+            domOff++;
+          }
+          const r = document.createRange();
+          r.setStart(node, domOff);
+          r.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(r);
+          return;
+        }
+        acc += cleanLen;
+      }
+      if (sourcePrefix && root === line && target === 0) {
+        const r = document.createRange();
+        r.setStartAfter(sourcePrefix);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+        return;
+      }
+      placeCaretInside(root, true);
     }
-    const linesArr = Array.from(nb.children);
-    let sIdx = linesArr.indexOf(startLine);
-    let eIdx = linesArr.indexOf(endLine);
-    if (sIdx > eIdx) {
-      [sIdx, eIdx] = [eIdx, sIdx];
-      [startLine, endLine] = [endLine, startLine];
-    }
-    if (sIdx === eIdx) {
-      if (isAtomicBlock(startLine)) {
-        const nextTarget = startLine.nextElementSibling || startLine.previousElementSibling;
-        startLine.remove();
-        const fallback = ensureTrailingEditableLine();
-        const focusEl = nextTarget && nextTarget.parentNode === nb && !isAtomicBlock(nextTarget) ? nextTarget : fallback;
-        if (focusEl && !isAtomicBlock(focusEl)) placeCaretInside(focusEl, false);
-        if (!skipPersist) persist(true);
+    function syncLastCaretFromSelection() {
+      const sel = getShadowSelection2();
+      if (!sel || sel.rangeCount === 0) return false;
+      const range = sel.getRangeAt(0);
+      if (!nb.contains(range.startContainer) && nb !== range.startContainer) return false;
+      const line = getLineOfNode(nb, range.startContainer);
+      if (!line || line.parentNode !== nb) return false;
+      const lineIdx = Array.prototype.indexOf.call(nb.children, line);
+      if (lineIdx < 0) return false;
+      lastCaretLineIdx = lineIdx;
+      if (isAtomicBlock(line)) {
+        lastCaretPos = { lineIdx, offset: 0, atEnd: true };
         return true;
       }
-      const blk = startLine.getAttribute("data-block") || "p";
-      const root = blk === "todo" ? startLine.querySelector(".wn-todo-text") || startLine : startLine;
-      const headR = document.createRange();
-      headR.selectNodeContents(root);
-      headR.setEnd(range.startContainer, range.startOffset);
-      const headFrag2 = headR.cloneContents();
-      const tailR = document.createRange();
-      tailR.selectNodeContents(root);
-      tailR.setStart(range.endContainer, range.endOffset);
-      const tailFrag2 = tailR.cloneContents();
-      const sel = getShadowSelection2();
-      root.innerHTML = "";
-      root.appendChild(headFrag2);
-      const marker2 = document.createTextNode("​");
-      root.appendChild(marker2);
-      root.appendChild(tailFrag2);
-      if (!root.textContent.replace(/\u200B/g, "") && !root.querySelector("img, .wn-lp-token")) {
-        root.innerHTML = "<br>";
-        placeCaretInside(root, false);
-      } else if (sel) {
-        const nr = document.createRange();
-        nr.setStart(marker2, 1);
-        nr.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(nr);
+      const root = line.getAttribute("data-block") === "todo" ? line.querySelector(".wn-todo-text") || line : line;
+      try {
+        const sourcePrefix = root === line ? line.querySelector(":scope > .wn-block-prefix") : null;
+        if (sourcePrefix?.contains(range.startContainer)) {
+          lastCaretPos = { lineIdx, offset: 0, atEnd: false };
+          return true;
+        }
+        const pre = document.createRange();
+        pre.selectNodeContents(root);
+        if (sourcePrefix) pre.setStartAfter(sourcePrefix);
+        pre.setEnd(range.startContainer, range.startOffset);
+        const offset = pre.toString().replace(/\u200B/g, "").length;
+        const totalLen = (root.textContent || "").replace(/\u200B/g, "").length - (sourcePrefix?.textContent.length || 0);
+        lastCaretPos = { lineIdx, offset, atEnd: offset >= totalLen };
+        return true;
+      } catch (_) {
+        lastCaretPos = { lineIdx, offset: 0, atEnd: true };
+        return true;
       }
-      if (!skipPersist) persist(true);
+    }
+    function buildRangeAtCaretPos(lineEl, caretPos) {
+      const root = lineEl.getAttribute("data-block") === "todo" ? lineEl.querySelector(".wn-todo-text") || lineEl : lineEl;
+      const sourcePrefix = root === lineEl ? lineEl.querySelector(":scope > .wn-block-prefix") : null;
+      const r = document.createRange();
+      if (!caretPos || caretPos.atEnd) {
+        r.selectNodeContents(root);
+        r.collapse(false);
+        return { range: r, root };
+      }
+      const target = Math.max(0, caretPos.offset || 0);
+      if (target === 0) {
+        if (sourcePrefix) r.setStartAfter(sourcePrefix);
+        else {
+          r.selectNodeContents(root);
+          r.collapse(true);
+        }
+        return { range: r, root };
+      }
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+      let acc = 0;
+      let node;
+      while (node = walker.nextNode()) {
+        if (node.parentElement?.closest?.(".wn-block-prefix")) continue;
+        const txt = node.textContent || "";
+        let cleanLen = 0;
+        for (let i = 0; i < txt.length; i++) {
+          if (txt[i] !== "​") cleanLen++;
+        }
+        if (acc + cleanLen >= target) {
+          const collapsedTok = node.parentElement?.closest?.(".wn-lp-token:not(.is-src)");
+          if (collapsedTok && root.contains(collapsedTok)) {
+            if (target <= acc) r.setStartBefore(collapsedTok);
+            else r.setStartAfter(collapsedTok);
+            r.collapse(true);
+            return { range: r, root };
+          }
+          let need = target - acc;
+          let domOff = 0;
+          while (domOff < txt.length && need > 0) {
+            if (txt[domOff] !== "​") need--;
+            domOff++;
+          }
+          r.setStart(node, domOff);
+          r.collapse(true);
+          return { range: r, root };
+        }
+        acc += cleanLen;
+      }
+      r.selectNodeContents(root);
+      r.collapse(false);
+      return { range: r, root };
+    }
+    function pushHistory(immediate = false) {
+      const md = serializeEditorToMarkdown(nb);
+      const caret = captureCaretPosition();
+      const commit = () => {
+        const top = historyUndo[historyUndo.length - 1];
+        if (!top || top.md !== md) {
+          historyUndo.push({ md, caret });
+          if (historyUndo.length > 80) historyUndo.shift();
+          historyRedo.length = 0;
+          lastHistCommitTs = Date.now();
+        }
+      };
+      if (immediate) {
+        clearTimeout(histTimer);
+        commit();
+      } else {
+        clearTimeout(histTimer);
+        if (Date.now() - lastHistCommitTs > 700) commit();
+        else histTimer = setTimeout(commit, 180);
+      }
+    }
+    function restoreFromMarkdown(entry) {
+      allSel.clear();
+      const md = typeof entry === "string" ? entry : entry?.md || "";
+      const caret = typeof entry === "object" ? entry?.caret : null;
+      nb.innerHTML = "";
+      const blocks = md ? createBlockElementsFromMarkdown(md) : [createLineElement("")];
+      if (blocks.length === 0) nb.appendChild(createLineElement(""));
+      else blocks.forEach((el) => nb.appendChild(el));
+      ensureTrailingEditableLine();
+      wireAllCodeBlocks();
+      renumberOrderedLists(nb);
+      note.content = md;
+      saveNote(note);
+      updateSidebarList();
+      cleanupZombieTokens(nb);
+      restoreCaretPosition(caret);
+    }
+    function undoNote() {
+      clearTimeout(histTimer);
+      const cur = serializeEditorToMarkdown(nb);
+      const top = historyUndo[historyUndo.length - 1];
+      if (!top || top.md !== cur) {
+        historyUndo.push({ md: cur, caret: captureCaretPosition() });
+      }
+      if (historyUndo.length <= 1) return false;
+      const popped = historyUndo.pop();
+      historyRedo.push(popped);
+      restoreFromMarkdown(historyUndo[historyUndo.length - 1]);
       return true;
     }
-    let headFrag = null;
-    if (!isAtomicBlock(startLine) && range.startContainer !== nb) {
-      const sBlk = startLine.getAttribute("data-block") || "p";
-      const sRoot = sBlk === "todo" ? startLine.querySelector(".wn-todo-text") || startLine : startLine;
-      if (sRoot.contains(range.startContainer)) {
-        const headR = document.createRange();
-        headR.selectNodeContents(sRoot);
-        headR.setEnd(range.startContainer, range.startOffset);
-        headFrag = headR.cloneContents();
-        headFrag.querySelectorAll?.(".wn-block-prefix").forEach((n) => n.remove());
+    function redoNote() {
+      if (historyRedo.length === 0) return false;
+      const next = historyRedo.pop();
+      historyUndo.push(next);
+      restoreFromMarkdown(next);
+      return true;
+    }
+    function persist(immediateHist = false) {
+      wireAllCodeBlocks();
+      const md = serializeEditorToMarkdown(nb);
+      note.content = md;
+      saveNote(note);
+      updateSidebarList();
+      pushHistory(immediateHist);
+    }
+    return {
+      captureCaretPosition,
+      restoreCaretPosition,
+      recordCaretLine,
+      syncLastCaretFromSelection,
+      buildRangeAtCaretPos,
+      pushHistory,
+      restoreFromMarkdown,
+      undoNote,
+      redoNote,
+      persist,
+      getLastCaretLineIdx: () => lastCaretLineIdx,
+      getLastCaretPos: () => lastCaretPos,
+      setLastCaret(idx, pos) {
+        lastCaretLineIdx = idx;
+        lastCaretPos = pos;
+      },
+      dispose() {
+        clearTimeout(histTimer);
+        histTimer = null;
       }
-    }
-    let tailFrag = null;
-    if (!isAtomicBlock(endLine) && range.endContainer !== nb) {
-      const eBlk = endLine.getAttribute("data-block") || "p";
-      const eRoot = eBlk === "todo" ? endLine.querySelector(".wn-todo-text") || endLine : endLine;
-      if (eRoot.contains(range.endContainer)) {
-        const tailR = document.createRange();
-        tailR.selectNodeContents(eRoot);
-        tailR.setStart(range.endContainer, range.endOffset);
-        tailFrag = tailR.cloneContents();
-        tailFrag.querySelectorAll?.(".wn-block-prefix").forEach((n) => n.remove());
-      }
-    }
-    for (let k = eIdx; k > sIdx; k--) {
-      linesArr[k]?.remove();
-    }
-    const hasHead = !!(headFrag && (headFrag.textContent.replace(/\u200B/g, "") || headFrag.querySelector?.("img, .wn-lp-token")));
-    const hasTail = !!(tailFrag && (tailFrag.textContent.replace(/\u200B/g, "") || tailFrag.querySelector?.("img, .wn-lp-token")));
-    let anchorLine = startLine;
-    if (isAtomicBlock(startLine) || !hasHead && !hasTail && (startLine.getAttribute("data-block") || "p") !== "p") {
-      const pLine = createLineElement("");
-      startLine.replaceWith(pLine);
-      anchorLine = pLine;
-    }
-    const aBlk = anchorLine.getAttribute("data-block") || "p";
-    const aRoot = aBlk === "todo" ? anchorLine.querySelector(".wn-todo-text") || anchorLine : anchorLine;
-    aRoot.innerHTML = "";
-    if (hasHead) aRoot.appendChild(headFrag);
-    const marker = document.createTextNode("​");
-    aRoot.appendChild(marker);
-    if (hasTail) aRoot.appendChild(tailFrag);
-    if (!aRoot.textContent.replace(/\u200B/g, "") && !aRoot.querySelector("img, .wn-lp-token")) {
-      aRoot.innerHTML = "<br>";
-      placeCaretInside(aRoot, false);
-    } else {
+    };
+  }
+
+  // src/content/editor/input-triggers.js
+  function createInputTriggerHandler({
+    nb,
+    getShadowSelection: getShadowSelection2,
+    recordCaretLine,
+    syncLastCaretFromSelection,
+    pushHistory,
+    persist,
+    ensureTrailingEditableLine,
+    wireCodeBlockCallbacks
+  }) {
+    return function handleBlockAndInlineTriggers(inputEvent) {
       const sel = getShadowSelection2();
-      if (sel) {
+      if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return;
+      const range = sel.getRangeAt(0);
+      const line = getLineOfNode(nb, range.startContainer);
+      if (!line) return;
+      deactivateInactiveLines(nb, line);
+      line.classList.add("is-active");
+      if (!syncLastCaretFromSelection()) recordCaretLine(line);
+      const rangeNode = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+      const eventTarget = inputEvent?.target;
+      if (syncOrApplyBlockPrefix(line, eventTarget, rangeNode, syncBlockSourcePrefix)) return;
+      const activeTok = eventTarget?.closest?.(".wn-lp-token.is-src") || rangeNode?.closest?.(".wn-lp-token.is-src");
+      if (activeTok) {
+        const kind = activeTok.getAttribute("data-kind");
+        const spec = kind ? TOKEN_SPEC[kind] : null;
+        const body = activeTok.querySelector(".wn-tok-body");
+        if (spec && body) {
+          if (handleInlineDelimiterEdit(activeTok, eventTarget, rangeNode, spec, { getShadowSelection: getShadowSelection2, persist })) return;
+          const inner = body.textContent.replace(/\u200B/g, "");
+          if (kind === "math" && (inner === "￥" || inner === "$")) {
+            activeTok.setAttribute("data-kind", "mathblk");
+            activeTok.setAttribute("data-md", "$$$$");
+            const dOpen = activeTok.querySelector(".wn-d-open");
+            const dClose = activeTok.querySelector(".wn-d-close");
+            if (dOpen) dOpen.textContent = "$$";
+            if (dClose) dClose.textContent = "$$";
+            body.textContent = "​";
+            syncMathBlockLivePreview(activeTok);
+            placeCaretInside(body, true);
+            return;
+          }
+          if ((kind === "math" || kind === "mathblk") && inner.length > 1 && inner.endsWith("￥") && !inner.endsWith("\\￥")) {
+            const cleanInner = inner.slice(0, -1);
+            body.textContent = cleanInner;
+            activeTok.setAttribute("data-md", spec.open + cleanInner + spec.close);
+            exitActiveToken(activeTok, nb, () => persist(true));
+            return;
+          }
+          activeTok.setAttribute("data-md", spec.open + inner + spec.close);
+          if (kind === "mathblk") syncMathBlockLivePreview(activeTok);
+        }
+        return;
+      }
+      normalizeAdjacentTextNodes(line);
+      const rNow = sel.getRangeAt(0);
+      const node = rNow.startContainer;
+      if (node.nodeType !== 3) return;
+      const offset = rNow.startOffset;
+      const textBefore = node.textContent.slice(0, offset).replace(/\u00A0/g, " ").replace(/\u200B/g, "");
+      const curBlock = line.getAttribute("data-block") || "p";
+      const atContentStart = node === getFirstEditableContentNode(line);
+      if (curBlock === "ul" && atContentStart) {
+        const todoM = textBefore.match(/^\[([ xX]?)\] $/);
+        if (todoM) {
+          const rest = node.textContent.slice(offset);
+          const checkedMark = todoM[1] && todoM[1].toLowerCase() === "x" ? "x" : " ";
+          const todoEl = createLineElement(`- [${checkedMark}] ${rest}`);
+          todoEl.classList.add("is-active");
+          line.replaceWith(todoEl);
+          recordCaretLine(todoEl, { offset: 0, atEnd: false });
+          placeCaretInside(todoEl.querySelector(".wn-todo-text"), false);
+          pushHistory(true);
+          return;
+        }
+      }
+      const listShortcut = atContentStart ? parseListShortcut(textBefore) : null;
+      if (listShortcut && ["p", "ul", "ol"].includes(curBlock)) {
+        const rest = node.textContent.slice(offset);
+        const { block: targetBlock, num } = listShortcut;
+        line.setAttribute("data-block", targetBlock);
+        if (curBlock === "p") {
+          line.setAttribute("data-indent", "0");
+          line.style.setProperty("--indent", "0");
+        }
+        if (targetBlock === "ol") line.setAttribute("data-ol-num", num);
+        else line.removeAttribute("data-ol-num");
+        syncBlockSourcePrefix(line, false);
+        const hasSiblingContent = Array.from(line.childNodes).some((child) => {
+          if (child === node) return false;
+          if (child.nodeType === 3) return child.textContent.replace(/\u200B/g, "").length > 0;
+          return child.nodeType === 1 && child.tagName !== "BR";
+        });
+        if (!rest && !hasSiblingContent) {
+          line.innerHTML = "<br>";
+          placeCaretInside(line, false);
+        } else {
+          node.textContent = rest;
+          const nr = document.createRange();
+          nr.setStart(node, 0);
+          nr.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(nr);
+        }
+        recordCaretLine(line, { offset: 0, atEnd: false });
+        pushHistory(true);
+        return;
+      }
+      if (curBlock === "p" && atContentStart) {
+        const rest = node.textContent.slice(offset);
+        let newBlock = null, olNum = null, todoChecked = " ";
+        const codeTrig = textBefore.endsWith(" ") || textBefore.endsWith("　") ? matchFenceOpen(textBefore.slice(0, -1)) : null;
+        if (codeTrig) {
+          const codeEl = createCodeBlockElement({ lang: codeTrig.lang, code: "", autoFocus: true });
+          line.replaceWith(codeEl);
+          wireCodeBlockCallbacks(codeEl);
+          ensureTrailingEditableLine();
+          pushHistory(true);
+          persist(true);
+          return;
+        }
+        const hTrig = textBefore.match(/^(#{1,6}) $/);
+        if (hTrig) newBlock = `h${hTrig[1].length}`;
+        else if (textBefore === "---") {
+          const hrEl = createLineElement("---");
+          const nextP = createLineElement("");
+          line.replaceWith(hrEl);
+          hrEl.after(nextP);
+          placeCaretInside(nextP, false);
+          pushHistory(true);
+          return;
+        } else if (/^> $/.test(textBefore)) newBlock = "quote";
+        else {
+          const todoM = textBefore.match(/^(?:- )?\[([ xX]?)\] $/);
+          if (todoM) {
+            newBlock = "todo";
+            todoChecked = todoM[1] && todoM[1].toLowerCase() === "x" ? "x" : " ";
+          }
+        }
+        if (newBlock) {
+          if (newBlock === "todo") {
+            const todoEl = createLineElement(`- [${todoChecked}] ${rest}`);
+            todoEl.classList.add("is-active");
+            line.replaceWith(todoEl);
+            placeCaretInside(todoEl.querySelector(".wn-todo-text"), false);
+          } else {
+            line.setAttribute("data-block", newBlock);
+            if (newBlock === "ul" || newBlock === "ol") {
+              line.setAttribute("data-indent", "0");
+              line.style.setProperty("--indent", "0");
+            }
+            if (olNum) line.setAttribute("data-ol-num", olNum);
+            if (/^h[1-6]$/.test(newBlock)) {
+              if (!rest && line.childNodes.length === 1) {
+                const bodyNode = document.createTextNode("​");
+                node.replaceWith(bodyNode);
+                line.appendChild(document.createElement("br"));
+                syncBlockSourcePrefix(line, true);
+                const nr = document.createRange();
+                nr.setStart(bodyNode, 1);
+                nr.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(nr);
+              } else {
+                node.textContent = rest;
+                syncBlockSourcePrefix(line, true);
+                const nr = document.createRange();
+                nr.setStart(node, 0);
+                nr.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(nr);
+              }
+            } else {
+              node.textContent = rest;
+              if (!rest && line.childNodes.length === 1) {
+                line.innerHTML = "<br>";
+                placeCaretInside(line, false);
+              } else {
+                const nr = document.createRange();
+                nr.setStart(node, 0);
+                nr.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(nr);
+              }
+            }
+          }
+          pushHistory(true);
+          return;
+        }
+      }
+      const tail = node.textContent.slice(offset);
+      const pairTriggers = [
+        { pat: /\*\*[ \u3000]$/, kind: "bold", len: 3 },
+        { pat: /(?:\$\$|￥￥)[ \u3000]$/, kind: "mathblk", len: 3 },
+        { pat: /~~[ \u3000]$/, kind: "strike", len: 3 },
+        { pat: /==[ \u3000]$/, kind: "highlight", len: 3 },
+        { pat: /%%[ \u3000]$/, kind: "comment", len: 3 },
+        { pat: /`[ \u3000]$/, kind: "code", len: 2 },
+        { pat: /(?:^|[^$￥])[$￥][ \u3000]$/, kind: "math", len: 2 },
+        { pat: /(?:^|[^*])\*[ \u3000]$/, kind: "italic", len: 2 }
+      ];
+      for (const trig of pairTriggers) {
+        if (trig.pat.test(textBefore)) {
+          const beforeSpace = textBefore.slice(0, textBefore.length - 1);
+          const alreadyComplete = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\$\$[^$\n]+\$\$|\$[^$\n]+\$|~~[^~\n]+~~|==[^=\n]+==)$/.test(beforeSpace);
+          if (alreadyComplete) break;
+          const headBefore = textBefore.slice(0, textBefore.length - trig.len);
+          const tok = createActiveEditableToken(trig.kind, "");
+          const frag = document.createDocumentFragment();
+          if (headBefore) frag.appendChild(document.createTextNode(headBefore));
+          frag.appendChild(tok);
+          if (tail) frag.appendChild(document.createTextNode(tail));
+          node.parentNode.replaceChild(frag, node);
+          placeCaretInside(tok.querySelector(".wn-tok-body"), true);
+          return;
+        }
+      }
+      const re = /(\$\$[^$\n]+\$\$|\$[^$\n]+\$|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|==[^=\n]+==|`[^`\n]+`|%%[^%\n]+%%|(?:^|[^*])\*[^*\n]+\*)$/;
+      const m = textBefore.match(re);
+      if (m) {
+        let tokStr = m[1];
+        let startIdx = textBefore.length - tokStr.length;
+        if (tokStr.length > 1 && !"*$~=`%[".includes(tokStr[0])) {
+          tokStr = tokStr.slice(1);
+          startIdx += 1;
+        }
+        const head = node.textContent.slice(0, startIdx);
+        const frag = document.createDocumentFragment();
+        if (head) frag.appendChild(document.createTextNode(head));
+        const tokEl = createRenderedToken(tokStr);
+        frag.appendChild(tokEl);
+        const exitNode = document.createTextNode("​" + tail);
+        frag.appendChild(exitNode);
+        node.parentNode.replaceChild(frag, node);
         const nr = document.createRange();
-        nr.setStart(marker, 1);
+        nr.setStart(exitNode, 1);
         nr.collapse(true);
         sel.removeAllRanges();
         sel.addRange(nr);
       }
+    };
+  }
+
+  // src/content/editor/clipboard-copy.js
+  function createClipboardCopyController({
+    noteEl,
+    nb,
+    st,
+    allSel,
+    clearAllNoteCtx,
+    getShadowSelection: getShadowSelection2,
+    fetchImageAsCompressedDataUrl,
+    showToast: showToast2,
+    pushHistory,
+    persist,
+    ensureTrailingEditableLine,
+    deleteNonCollapsedSelectionSafely: deleteNonCollapsedSelectionSafely2
+  }) {
+    async function copyImageBlockToClipboard(imgTarget) {
+      const item = imgTarget?.classList?.contains("wn-img-item") ? imgTarget : imgTarget?.querySelector?.(".wn-img-item") || imgTarget;
+      const src = item?.getAttribute("data-src") || item?.querySelector("img")?.src || "";
+      if (!src) return;
+      const md = item?.classList?.contains("wn-img-item") ? serializeImageItemMarkdown(item, true) : `![${item.getAttribute("data-width") ? (item.getAttribute("data-alt") || "image") + "|" + item.getAttribute("data-width") : item.getAttribute("data-alt") || "image"}](${src})`;
+      try {
+        const dataUrl = isAssetUri(src) ? await resolveAssetToDataUrl(src) : src.startsWith("data:image/") ? src : await fetchImageAsCompressedDataUrl(src);
+        const pngBlob = await new Promise((resolve, reject) => {
+          const im = new Image();
+          im.crossOrigin = "anonymous";
+          im.onload = () => {
+            let c = null;
+            try {
+              c = document.createElement("canvas");
+              c.width = im.naturalWidth || im.width || 1;
+              c.height = im.naturalHeight || im.height || 1;
+              c.getContext("2d").drawImage(im, 0, 0);
+              c.toBlob((b) => {
+                if (c) {
+                  c.width = 0;
+                  c.height = 0;
+                }
+                if (b) resolve(b);
+                else reject(new Error("toBlob failed"));
+              }, "image/png");
+            } catch (err) {
+              if (c) {
+                c.width = 0;
+                c.height = 0;
+              }
+              reject(err);
+            }
+          };
+          im.onerror = reject;
+          im.src = dataUrl;
+        });
+        if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              "image/png": pngBlob,
+              "text/plain": new Blob([md], { type: "text/plain" })
+            })
+          ]);
+          showToast2(t2("editor.copyImg"));
+          return;
+        }
+      } catch (_) {
+      }
+      const ok = await writePlainTextToClipboard(md, { shadowRoot: st.shadow });
+      showToast2(t2(ok ? "editor.copyImgLink" : "editor.copyImgFail"));
     }
-    ensureTrailingEditableLine();
-    renumberOrderedLists(nb);
-    syncLastCaretFromSelection();
-    if (!skipPersist) persist(true);
+    async function copyTableBlockToClipboard(tblBlock, { silent = false } = {}) {
+      if (!tblBlock) return;
+      const md = serializeTableBlockToMarkdown(tblBlock);
+      const html = serializeTableBlockToHtml(tblBlock);
+      try {
+        if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              "text/plain": new Blob([md], { type: "text/plain" }),
+              "text/html": new Blob([html], { type: "text/html" })
+            })
+          ]);
+          if (!silent) showToast2(t2("editor.copyTable"));
+          return;
+        }
+      } catch (_) {
+      }
+      const ok = await writePlainTextToClipboard(md, { shadowRoot: st.shadow, html });
+      if (ok) {
+        if (!silent) showToast2(t2("editor.copyTableMd"));
+      } else {
+        showToast2(t2("editor.copyTableFail"));
+      }
+    }
+    const getCopyTarget = (e, targetRange = null, targetCell = null) => {
+      const sel = getShadowSelection2();
+      const range = targetRange && nb.contains(targetRange.commonAncestorContainer) ? targetRange : sel && sel.rangeCount > 0 && !sel.isCollapsed && nb.contains(sel.getRangeAt(0).commonAncestorContainer) ? sel.getRangeAt(0) : null;
+      const activeCell = targetCell || (e?.target?.closest ? e.target.closest(".wn-tbl th, .wn-tbl td") : null);
+      return {
+        range,
+        payload: resolveEditorCopyPayload(nb, {
+          allSel,
+          activeCell,
+          range,
+          serializeTableBlockToMarkdown,
+          serializeTableBlockToHtml,
+          serializeImageItemMarkdown
+        })
+      };
+    };
+    const applyCutDeletion = (payload, range, activeCell) => {
+      if (payload.kind === "all") {
+        allSel.clearAllContent(clearAllNoteCtx);
+        return;
+      }
+      if (payload.kind === "cell" && activeCell && range) {
+        pushHistory(true);
+        range.deleteContents();
+        if (!activeCell.textContent.replace(/\u200B/g, "")) activeCell.innerHTML = "<br>";
+        activeCell.dataset.md = activeCell.textContent.replace(/\u200B/g, "").trim();
+        persist(true);
+      } else if (payload.kind === "image") {
+        pushHistory(true);
+        const item = payload.targetItem;
+        const parentBlock = item.closest(".wn-img-block") || item;
+        const nextFocus = parentBlock.nextElementSibling || parentBlock.previousElementSibling;
+        if (item.classList.contains("wn-img-item")) {
+          item.remove();
+          syncImageBlockLayout(parentBlock);
+        } else item.remove();
+        if (!nb.firstElementChild) nb.appendChild(createLineElement(""));
+        if (!parentBlock.isConnected && nextFocus && !isAtomicBlock(nextFocus)) placeCaretInside(nextFocus, false);
+        persist(true);
+      } else if (payload.kind === "table") {
+        pushHistory(true);
+        const nextFocus = payload.tblBlock.nextElementSibling || payload.tblBlock.previousElementSibling;
+        payload.tblBlock.remove();
+        const targetEl = nextFocus && nextFocus.parentNode === nb && !isAtomicBlock(nextFocus) ? nextFocus : ensureTrailingEditableLine();
+        if (targetEl && !isAtomicBlock(targetEl)) placeCaretInside(targetEl, false);
+        persist(true);
+      } else if (payload.kind === "range" && range) {
+        if (selectionTouchesUneditableOrMultiLine(nb, range)) deleteNonCollapsedSelectionSafely2(range);
+        else {
+          pushHistory(true);
+          range.deleteContents();
+          ensureTrailingEditableLine();
+          persist(true);
+        }
+      }
+    };
+    const writeCopyPayloadAsync = async (payload) => {
+      if (!payload) return false;
+      if (payload.kind === "image") {
+        await copyImageBlockToClipboard(payload.targetItem);
+        return true;
+      }
+      if (payload.kind === "table") {
+        await copyTableBlockToClipboard(payload.tblBlock);
+        return true;
+      }
+      return writePlainTextToClipboard(payload.md, { shadowRoot: st.shadow, html: payload.html || "" });
+    };
+    function bindCopyCutListeners() {
+      noteEl._wnCopySelection = async ({ targetRange = null, targetCell = null } = {}) => {
+        const { payload } = getCopyTarget(null, targetRange, targetCell);
+        return writeCopyPayloadAsync(payload);
+      };
+      noteEl._wnCutSelection = async ({ targetRange = null, targetCell = null } = {}) => {
+        const activeCell = targetCell || (st.shadow?.activeElement?.closest ? st.shadow.activeElement.closest(".wn-tbl th, .wn-tbl td") : null);
+        const { range, payload } = getCopyTarget(null, targetRange, activeCell);
+        if (!payload) return false;
+        const ok = await writeCopyPayloadAsync(payload);
+        if (ok) applyCutDeletion(payload, range, activeCell);
+        return ok;
+      };
+      nb.addEventListener("copy", (e) => {
+        e.stopPropagation();
+        if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) {
+          st.lastShadowCopySeq += 1;
+          return;
+        }
+        const { payload } = getCopyTarget(e);
+        if (!payload) return;
+        e.preventDefault();
+        st.lastShadowCopySeq += 1;
+        if (e.clipboardData) {
+          e.clipboardData.setData("text/plain", payload.md);
+          if (payload.html) e.clipboardData.setData("text/html", payload.html);
+        }
+        if (payload.kind === "image") copyImageBlockToClipboard(payload.targetItem);
+        else if (payload.kind === "table") {
+          copyTableBlockToClipboard(payload.tblBlock, { silent: true });
+          showToast2(t2("editor.copyTable"));
+        }
+      });
+      nb.addEventListener("cut", (e) => {
+        e.stopPropagation();
+        if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) {
+          st.lastShadowCutSeq += 1;
+          return;
+        }
+        const activeCell = e.target?.closest ? e.target.closest(".wn-tbl th, .wn-tbl td") : null;
+        const { range, payload } = getCopyTarget(e, null, activeCell);
+        if (!payload) return;
+        e.preventDefault();
+        st.lastShadowCutSeq += 1;
+        if (e.clipboardData) {
+          e.clipboardData.setData("text/plain", payload.md);
+          if (payload.html) e.clipboardData.setData("text/html", payload.html);
+        }
+        if (payload.kind === "image") copyImageBlockToClipboard(payload.targetItem);
+        else if (payload.kind === "table") {
+          copyTableBlockToClipboard(payload.tblBlock, { silent: true });
+          showToast2(t2("editor.cutTable"));
+        }
+        applyCutDeletion(payload, range, activeCell);
+      });
+    }
+    return {
+      copyImageBlockToClipboard,
+      copyTableBlockToClipboard,
+      bindCopyCutListeners
+    };
+  }
+
+  // src/content/editor/paste-normalize.js
+  function normalizeStandaloneImages(rawMd) {
+    const lines = String(rawMd || "").split("\n");
+    const out = [];
+    let activeFence = null;
+    let prevWasBlank = false;
+    for (const line of lines) {
+      if (activeFence) {
+        out.push(line);
+        if (isFenceClose(line, activeFence.char, activeFence.len)) {
+          activeFence = null;
+          prevWasBlank = false;
+        }
+        continue;
+      }
+      const open = matchFenceOpen(line);
+      if (open) {
+        activeFence = open;
+        out.push(line);
+        prevWasBlank = false;
+        continue;
+      }
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (!prevWasBlank) out.push("");
+        prevWasBlank = true;
+        continue;
+      }
+      prevWasBlank = false;
+      if (parseImageRowLine(trimmed) || !trimmed.includes("![")) {
+        out.push(line);
+        continue;
+      }
+      const splitLines = trimmed.replace(/(!\[[^\]]*\]\((?:https?:\/\/|data:image\/|blob:|wn-asset:\/\/)[^)\s]+\))/g, "\n$1\n").split("\n");
+      for (const s of splitLines) {
+        if (!s) {
+          if (!prevWasBlank) out.push("");
+          prevWasBlank = true;
+        } else {
+          out.push(s);
+          prevWasBlank = false;
+        }
+      }
+    }
+    while (out.length > 0 && out[0] === "") out.shift();
+    while (out.length > 0 && out[out.length - 1] === "") out.pop();
+    return out.join("\n");
+  }
+  function normalizeClipboardMarkdownPayload({ rawText, extractedMd, plainOnly }) {
+    let normalized = plainOnly ? rawText.replace(/\r\n?/g, "\n") : normalizeAiMarkdown2(rawText);
+    if (!plainOnly) {
+      let convertedPureTsv = false;
+      if (!extractedMd && !hasGfmTableBlock(normalized)) {
+        const tsvTable = convertTsvToGfmTable(rawText);
+        if (tsvTable?.oversized) {
+          return { oversized: true, rows: tsvTable.rows, cols: tsvTable.cols };
+        }
+        if (typeof tsvTable === "string") {
+          normalized = tsvTable;
+          convertedPureTsv = true;
+        }
+      }
+      if (!convertedPureTsv && normalized.includes("	")) {
+        const embeddedTsv = convertEmbeddedTsvToGfmTables(normalized);
+        if (embeddedTsv?.oversized) {
+          return { oversized: true, rows: embeddedTsv.rows, cols: embeddedTsv.cols };
+        }
+        if (typeof embeddedTsv === "string") normalized = embeddedTsv;
+      }
+    }
+    if (!plainOnly && normalized.includes("![")) {
+      normalized = normalizeStandaloneImages(normalized);
+    }
+    return { normalized };
+  }
+
+  // src/content/editor/paste-ops.js
+  function createPasteHandler({
+    nb,
+    st,
+    allSel,
+    clearAllNoteCtx,
+    getShadowSelection: getShadowSelection2,
+    compressImageBlob,
+    extractMarkdownFromClipboardHtml,
+    fetchImageAsCompressedDataUrl,
+    showToast: showToast2,
+    pushHistory,
+    persist,
+    ensureTrailingEditableLine,
+    clearAtomicSelections,
+    recordCaretLine,
+    syncLastCaretFromSelection,
+    focusTableCell,
+    focusEditableLineAfter,
+    deleteNonCollapsedSelectionSafely: deleteNonCollapsedSelectionSafely2,
+    handleBlockAndInlineTriggers
+  }) {
+    return function applyPastePayloadToEditor({ plain = "", html = "", imageFile = null } = {}, { plainOnly = false, targetRange = null, targetCell = null, targetLine = null } = {}) {
+      const hasPastePayload = !!(imageFile && !plainOnly) || typeof plain === "string" && plain.length > 0 || !plainOnly && typeof html === "string" && html.length > 0;
+      if (allSel.isActive() && hasPastePayload) {
+        allSel.clearAllContent(clearAllNoteCtx, { skipHistory: false, skipPersist: true });
+        targetRange = null;
+        targetCell = null;
+        targetLine = null;
+      }
+      const resolveTargetRange = () => {
+        const selNow = getShadowSelection2();
+        if (targetRange && nb.contains(targetRange.commonAncestorContainer)) {
+          if (selNow) {
+            try {
+              selNow.removeAllRanges();
+              selNow.addRange(targetRange);
+            } catch (_) {
+            }
+          }
+          return targetRange;
+        }
+        if (selNow && selNow.rangeCount > 0 && nb.contains(selNow.getRangeAt(0).commonAncestorContainer)) {
+          return selNow.getRangeAt(0);
+        }
+        if (targetLine && targetLine.parentNode === nb && !isAtomicBlock(targetLine)) {
+          const tgt = targetLine.getAttribute("data-block") === "todo" ? targetLine.querySelector(".wn-todo-text") || targetLine : targetLine;
+          placeCaretInside(tgt, true);
+          const s2 = getShadowSelection2();
+          return s2 && s2.rangeCount > 0 ? s2.getRangeAt(0) : null;
+        }
+        return null;
+      };
+      const resolveSelectedAtomicLine = () => {
+        const selEl = nb.querySelector(".wn-table-block.is-selected, .wn-img-block.is-selected") || nb.querySelector(".wn-img-item.is-selected")?.closest(".wn-img-block");
+        return selEl && selEl.parentNode === nb ? selEl : null;
+      };
+      const insertImageAfterLine = (curLineSnap, dataUrlPromise) => {
+        dataUrlPromise.then((dataUrl) => storeImageDataUrl(dataUrl)).then((assetSrc) => {
+          pushHistory(true);
+          const imgLine = createLineElement(`![image](${assetSrc})`);
+          const afterLine = createLineElement("");
+          if (curLineSnap && curLineSnap.parentNode === nb) {
+            const isCurEmpty = !isAtomicBlock(curLineSnap) && !getLineText(curLineSnap).trim() && !curLineSnap.querySelector("img");
+            if (isCurEmpty) {
+              curLineSnap.replaceWith(imgLine);
+              imgLine.after(afterLine);
+            } else {
+              curLineSnap.after(imgLine);
+              imgLine.after(afterLine);
+            }
+          } else {
+            nb.appendChild(imgLine);
+            nb.appendChild(afterLine);
+          }
+          placeCaretInside(afterLine, false);
+          recordCaretLine(afterLine, { offset: 0, atEnd: false });
+          persist(true);
+        }).catch(() => showToast2(t2("editor.imgProcessFail")));
+      };
+      if (imageFile && !plainOnly) {
+        const rSnap = resolveTargetRange();
+        const curLineSnap = rSnap && nb.contains(rSnap.startContainer) ? getLineOfNode(nb, rSnap.startContainer) : targetLine && targetLine.parentNode === nb ? targetLine : resolveSelectedAtomicLine();
+        clearAtomicSelections();
+        insertImageAfterLine(curLineSnap, compressImageBlob(imageFile));
+        return true;
+      }
+      const rawHtml = plainOnly ? "" : html || "";
+      let rawText = plain || "";
+      const extracted = plainOnly ? null : extractMarkdownFromClipboardHtml(rawHtml, rawText);
+      if (extracted?.oversized) {
+        notifyOversizedTable(extracted.rows, extracted.cols);
+        return true;
+      }
+      if (extracted?.md) {
+        rawText = extracted.md;
+      }
+      if (typeof rawText === "string" && rawText.length > 0) {
+        const normRes = normalizeClipboardMarkdownPayload({
+          rawText,
+          extractedMd: extracted?.md,
+          plainOnly
+        });
+        if (normRes.oversized) {
+          notifyOversizedTable(normRes.rows, normRes.cols);
+          return true;
+        }
+        const normalized = normRes.normalized;
+        const activeCell = targetCell && targetCell.isConnected ? targetCell : st.shadow?.activeElement?.closest ? st.shadow.activeElement.closest(".wn-tbl th, .wn-tbl td") : null;
+        if (activeCell && nb.contains(activeCell)) {
+          const pastedBlocks2 = plainOnly ? null : createBlockElementsFromMarkdown(normalized, { enforceLimit: true });
+          if (!plainOnly && !pastedBlocks2) return true;
+          pushHistory(true);
+          const isFullTablePaste = !plainOnly && pastedBlocks2 && pastedBlocks2.length >= 1 && pastedBlocks2.some((b) => b.getAttribute?.("data-block") === "table");
+          if (isFullTablePaste) {
+            const curTbl = activeCell.closest(".wn-table-block");
+            if (curTbl) {
+              let anchor = curTbl;
+              pastedBlocks2.forEach((el) => {
+                anchor.after(el);
+                anchor = el;
+              });
+              ensureTrailingEditableLine();
+              const newTbl = pastedBlocks2.find((b) => b.getAttribute?.("data-block") === "table");
+              const firstCell = newTbl?.querySelector("th, td");
+              if (firstCell) focusTableCell(firstCell, false);
+              persist(true);
+              return true;
+            }
+          }
+          const cellMd = escapeTableCellMd(normalized);
+          const selCell = getShadowSelection2();
+          const cellRange = targetRange && activeCell.contains(targetRange.commonAncestorContainer) ? targetRange : selCell && selCell.rangeCount > 0 && activeCell.contains(selCell.getRangeAt(0).commonAncestorContainer) ? selCell.getRangeAt(0) : null;
+          if (cellRange && selCell) {
+            if (!cellRange.collapsed) cellRange.deleteContents();
+            const tn = document.createTextNode(cellMd.replace(/<br>/gi, "\n"));
+            cellRange.insertNode(tn);
+            const nr = document.createRange();
+            nr.setStartAfter(tn);
+            nr.collapse(true);
+            selCell.removeAllRanges();
+            selCell.addRange(nr);
+          } else {
+            activeCell.textContent = activeCell.textContent.replace(/\u200B/g, "") + cellMd.replace(/<br>/gi, "\n");
+            placeCaretInside(activeCell, true);
+          }
+          activeCell.dataset.md = readTableCellMd(activeCell);
+          persist(true);
+          return true;
+        }
+        nb.focus({ preventScroll: true });
+        const selAtomicLine = resolveSelectedAtomicLine();
+        let range = resolveTargetRange();
+        const sel = getShadowSelection2();
+        if (range && range.collapsed && range.startContainer === nb) {
+          const childEl = nb.children[Math.min(range.startOffset, Math.max(0, nb.children.length - 1))];
+          if (childEl && !isAtomicBlock(childEl)) {
+            const tgt = childEl.getAttribute("data-block") === "todo" ? childEl.querySelector(".wn-todo-text") || childEl : childEl;
+            placeCaretInside(tgt, false);
+            range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+          } else {
+            range = null;
+          }
+        }
+        const activeMathTok = range ? (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.('.wn-lp-token.is-src[data-kind="mathblk"], .wn-lp-token.is-src[data-kind="math"]') : null;
+        if (activeMathTok) {
+          pushHistory(true);
+          if (range && !range.collapsed) range.deleteContents();
+          const mathBody = activeMathTok.querySelector(".wn-tok-body");
+          const mathKind = activeMathTok.getAttribute("data-kind");
+          if (mathBody) {
+            let pasteTex = normalized.trim();
+            if (pasteTex.startsWith("$$") && pasteTex.endsWith("$$") && pasteTex.length >= 4) {
+              pasteTex = pasteTex.slice(2, -2).trim();
+            } else if (pasteTex.startsWith("$") && pasteTex.endsWith("$") && pasteTex.length >= 2) {
+              pasteTex = pasteTex.slice(1, -1).trim();
+            }
+            pasteTex = pasteTex.replace(/\n+/g, " ");
+            const tn = document.createTextNode(pasteTex);
+            range.insertNode(tn);
+            const nr = document.createRange();
+            nr.setStartAfter(tn);
+            nr.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(nr);
+            const cleanInner = mathBody.textContent.replace(/\u200B/g, "");
+            const spec = TOKEN_SPEC[mathKind];
+            activeMathTok.setAttribute("data-md", spec.open + cleanInner + spec.close);
+            if (mathKind === "mathblk") syncMathBlockLivePreview(activeMathTok);
+            persist(true);
+            return true;
+          }
+        }
+        if (!normalized.includes("\n")) {
+          pushHistory(true);
+          clearAtomicSelections();
+          if (range && !range.collapsed && selectionTouchesUneditableOrMultiLine(nb, range)) {
+            deleteNonCollapsedSelectionSafely2(range, { skipHistory: true, skipPersist: true });
+            const s2 = getShadowSelection2();
+            range = s2 && s2.rangeCount > 0 ? s2.getRangeAt(0) : null;
+          } else if (range && !range.collapsed) {
+            range.deleteContents();
+          }
+          let curLine2 = range && nb.contains(range.startContainer) ? getLineOfNode(nb, range.startContainer) : targetLine && targetLine.parentNode === nb ? targetLine : selAtomicLine;
+          if (curLine2 && isAtomicBlock(curLine2)) {
+            curLine2 = focusEditableLineAfter(curLine2);
+            range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+          }
+          const isCurEmptyP = curLine2 && (curLine2.getAttribute("data-block") || "p") === "p" && !getLineText(curLine2).trim() && !curLine2.querySelector("img");
+          const isBlockMd = !plainOnly && (/^(?:#{1,6} |> |- \[([ xX])\] |- |\d+\. |---$|<small>)/.test(normalized.trim()) || !!parseImageRowLine(normalized.trim()));
+          if (isCurEmptyP && isBlockMd) {
+            const newEl = createLineElement(normalized);
+            newEl.classList.add("is-active");
+            curLine2.replaceWith(newEl);
+            recordCaretLine(newEl);
+            if (newEl.getAttribute("data-block") === "image") {
+              const afterLine = createLineElement("");
+              newEl.after(afterLine);
+              placeCaretInside(afterLine, false);
+            } else {
+              const target = newEl.getAttribute("data-block") === "todo" ? newEl.querySelector(".wn-todo-text") || newEl : newEl;
+              placeCaretInside(target, true);
+            }
+            persist(true);
+            return true;
+          }
+          if (range && nb.contains(range.startContainer) && curLine2 && !isAtomicBlock(curLine2)) {
+            const hasInlineMd = !plainOnly && new RegExp(INLINE_TOKEN_RE.source).test(normalized);
+            if (hasInlineMd) {
+              const frag = renderInlineTextToNodes(normalized);
+              const exitNode = document.createTextNode("​");
+              frag.appendChild(exitNode);
+              range.insertNode(frag);
+              const nr = document.createRange();
+              nr.setStart(exitNode, 1);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            } else {
+              const textNode = document.createTextNode(normalized);
+              range.insertNode(textNode);
+              const nr = document.createRange();
+              nr.setStartAfter(textNode);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+              if (!plainOnly) handleBlockAndInlineTriggers(null);
+            }
+          } else {
+            const lastLine = nb.lastElementChild;
+            if (lastLine && !isAtomicBlock(lastLine) && !isBlockMd) {
+              const target = lastLine.getAttribute("data-block") === "todo" ? lastLine.querySelector(".wn-todo-text") || lastLine : lastLine;
+              if (target.childNodes.length === 1 && target.firstChild.nodeName === "BR") target.innerHTML = "";
+              target.appendChild(plainOnly ? document.createTextNode(normalized) : renderInlineTextToNodes(normalized));
+              placeCaretInside(target, true);
+            } else {
+              const newLine = plainOnly ? createLineElement("") : createLineElement(normalized);
+              if (plainOnly) {
+                newLine.innerHTML = "";
+                newLine.appendChild(document.createTextNode(normalized));
+              }
+              nb.appendChild(newLine);
+              if (newLine.getAttribute("data-block") === "image") {
+                const afterLine = createLineElement("");
+                newLine.after(afterLine);
+                placeCaretInside(afterLine, false);
+              } else {
+                placeCaretInside(newLine.getAttribute("data-block") === "todo" ? newLine.querySelector(".wn-todo-text") || newLine : newLine, true);
+              }
+            }
+          }
+          syncLastCaretFromSelection();
+          persist(true);
+          return true;
+        }
+        const pastedBlocks = plainOnly ? normalized.split("\n").map((ln) => {
+          const p = createLineElement("");
+          if (ln) {
+            p.innerHTML = "";
+            p.appendChild(document.createTextNode(ln));
+          }
+          return p;
+        }) : createBlockElementsFromMarkdown(normalized, { enforceLimit: true });
+        if (!pastedBlocks) return true;
+        pushHistory(true);
+        clearAtomicSelections();
+        if (range && !range.collapsed && selectionTouchesUneditableOrMultiLine(nb, range)) {
+          deleteNonCollapsedSelectionSafely2(range, { skipHistory: true, skipPersist: true });
+          const selAfterDel = getShadowSelection2();
+          range = selAfterDel && selAfterDel.rangeCount > 0 ? selAfterDel.getRangeAt(0) : null;
+        } else if (range && !range.collapsed) {
+          range.deleteContents();
+        }
+        const hasStructuredPaste = !plainOnly && pastedBlocks.some((b) => isAtomicBlock(b));
+        const pasteLines = normalized.split("\n");
+        const curLine = range && nb.contains(range.startContainer) ? getLineOfNode(nb, range.startContainer) : targetLine && targetLine.parentNode === nb ? targetLine : selAtomicLine;
+        if (curLine && !isAtomicBlock(curLine) && !hasStructuredPaste && range && nb.contains(range.startContainer)) {
+          const blk = curLine.getAttribute("data-block") || "p";
+          const contentRoot = blk === "todo" ? curLine.querySelector(".wn-todo-text") || curLine : curLine;
+          const tailR = document.createRange();
+          tailR.selectNodeContents(contentRoot);
+          tailR.setStart(range.endContainer, range.endOffset);
+          const tailFrag = tailR.extractContents();
+          const hasTail = !!(tailFrag.textContent.replace(/\u200B/g, "") || tailFrag.querySelector?.("*"));
+          const headEmpty = !contentRoot.textContent.replace(/\u200B/g, "") && !contentRoot.querySelector("img");
+          let prevEl;
+          if (blk === "p" && headEmpty && !plainOnly) {
+            prevEl = createLineElement(pasteLines[0]);
+            curLine.replaceWith(prevEl);
+          } else {
+            if (pasteLines[0]) {
+              const brOnly = contentRoot.childNodes.length === 1 && contentRoot.firstChild.nodeName === "BR";
+              if (brOnly) contentRoot.innerHTML = "";
+              contentRoot.appendChild(plainOnly ? document.createTextNode(pasteLines[0]) : renderInlineTextToNodes(pasteLines[0]));
+            } else if (headEmpty) {
+              contentRoot.innerHTML = "<br>";
+            }
+            prevEl = curLine;
+          }
+          for (let i = 1; i < pasteLines.length; i++) {
+            let nl;
+            if (plainOnly) {
+              nl = createLineElement("");
+              if (pasteLines[i]) {
+                nl.innerHTML = "";
+                nl.appendChild(document.createTextNode(pasteLines[i]));
+              }
+            } else {
+              nl = createLineElement(pasteLines[i]);
+            }
+            prevEl.after(nl);
+            prevEl = nl;
+          }
+          const lastTarget = prevEl.getAttribute("data-block") === "todo" ? prevEl.querySelector(".wn-todo-text") || prevEl : prevEl;
+          deactivateInactiveLines(nb, prevEl);
+          prevEl.classList.add("is-active");
+          recordCaretLine(prevEl);
+          if (hasTail && !isAtomicBlock(prevEl)) {
+            if (lastTarget.childNodes.length === 1 && lastTarget.firstChild.nodeName === "BR") {
+              lastTarget.innerHTML = "";
+            }
+            const marker = document.createTextNode("​");
+            lastTarget.appendChild(marker);
+            lastTarget.appendChild(tailFrag);
+            const nr = document.createRange();
+            nr.setStart(marker, 1);
+            nr.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(nr);
+          } else if (!isAtomicBlock(prevEl)) {
+            placeCaretInside(lastTarget, true);
+          }
+          ensureTrailingEditableLine();
+          syncLastCaretFromSelection();
+        } else {
+          let lastEl = null;
+          const curEmpty = curLine && !isAtomicBlock(curLine) && !getLineText(curLine).trim() && !curLine.querySelector("img");
+          pastedBlocks.forEach((el, idx) => {
+            if (idx === 0 && curEmpty) {
+              curLine.replaceWith(el);
+            } else if (curLine && curLine.parentNode === nb) {
+              (lastEl || curLine).after(el);
+            } else if (lastEl && lastEl.parentNode === nb) {
+              lastEl.after(el);
+            } else {
+              nb.appendChild(el);
+            }
+            lastEl = el;
+          });
+          const tailEl = ensureTrailingEditableLine();
+          if (lastEl && !isAtomicBlock(lastEl)) {
+            placeCaretInside(lastEl.getAttribute("data-block") === "todo" ? lastEl.querySelector(".wn-todo-text") || lastEl : lastEl, true);
+          } else if (lastEl && lastEl.getAttribute("data-block") === "table") {
+            const firstCell = lastEl.querySelector("th, td");
+            if (firstCell) focusTableCell(firstCell, false);
+            else placeCaretInside(tailEl, false);
+          } else {
+            placeCaretInside(tailEl, false);
+          }
+          syncLastCaretFromSelection();
+        }
+        persist(true);
+        return true;
+      }
+      if (!plainOnly && rawHtml && rawHtml.includes("<img")) {
+        try {
+          const doc = new DOMParser().parseFromString(rawHtml, "text/html");
+          const img = doc?.querySelector?.("img[src]");
+          if (img && img.getAttribute("src")) {
+            const src = img.getAttribute("src");
+            const rSnap = resolveTargetRange();
+            const curLineSnap = rSnap && nb.contains(rSnap.startContainer) ? getLineOfNode(nb, rSnap.startContainer) : targetLine && targetLine.parentNode === nb ? targetLine : resolveSelectedAtomicLine();
+            clearAtomicSelections();
+            const dataUrlPromise = src.startsWith("data:image/") ? Promise.resolve(src) : fetchImageAsCompressedDataUrl(src);
+            insertImageAfterLine(curLineSnap, dataUrlPromise);
+            return true;
+          }
+        } catch (_) {
+        }
+      }
+      return false;
+    };
+  }
+
+  // src/content/editor/keyboard-atomic.js
+  function handleAtomicBlockKeydown(e, {
+    nb,
+    st,
+    mod,
+    kLow,
+    isImeEvent,
+    getShadowSelection: getShadowSelection2,
+    selectAllEditorContents,
+    pushHistory,
+    persist,
+    ensureTrailingEditableLine,
+    clearAtomicSelections,
+    recordCaretLine,
+    focusTableCell,
+    addTableRow,
+    selectWholeTableBlock,
+    cutWholeTableBlock,
+    moveAtomicBlockVertically,
+    focusEditableLineAfter,
+    focusEditableLineBefore,
+    copyImageBlockToClipboard,
+    copyTableBlockToClipboard,
+    showToast: showToast2
+  }) {
+    const activeCell = e.target?.closest ? e.target.closest(".wn-tbl th, .wn-tbl td") : null;
+    if (activeCell && !isImeEvent(e)) {
+      const tblBlock = activeCell.closest(".wn-table-block");
+      if (e.key === "Tab") {
+        e.preventDefault();
+        e.stopPropagation();
+        const allCells = Array.from(tblBlock.querySelectorAll("th, td"));
+        const ci = allCells.indexOf(activeCell);
+        if (e.shiftKey) {
+          if (ci > 0) focusTableCell(allCells[ci - 1], true);
+          else focusEditableLineBefore(tblBlock);
+        } else {
+          if (ci >= 0 && ci + 1 < allCells.length) focusTableCell(allCells[ci + 1], true);
+          else {
+            pushHistory(true);
+            addTableRow(tblBlock, 0);
+            persist(true);
+          }
+        }
+        return true;
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        const tr = activeCell.closest("tr");
+        const colIdx = tr ? Array.prototype.indexOf.call(tr.children, activeCell) : 0;
+        const allRows = Array.from(tblBlock.querySelectorAll("tr"));
+        const rIdx = allRows.indexOf(tr);
+        if (rIdx >= 0 && rIdx + 1 < allRows.length) {
+          const nextCell = allRows[rIdx + 1].children[Math.max(0, colIdx)];
+          if (nextCell) focusTableCell(nextCell, true);
+        } else {
+          pushHistory(true);
+          addTableRow(tblBlock, Math.max(0, colIdx));
+          persist(true);
+        }
+        return true;
+      }
+      if (mod && !e.altKey && !e.shiftKey && kLow === "a") {
+        e.preventDefault();
+        e.stopPropagation();
+        const cellClean = activeCell.textContent.replace(/\u200B/g, "");
+        const cSel = getShadowSelection2();
+        const cRange = cSel && cSel.rangeCount > 0 && activeCell.contains(cSel.getRangeAt(0).commonAncestorContainer) ? cSel.getRangeAt(0) : null;
+        const selClean = cRange ? cRange.toString().replace(/\u200B/g, "") : "";
+        if (!cellClean || cRange && !cRange.collapsed && selClean.length >= cellClean.length) {
+          selectWholeTableBlock(tblBlock);
+        } else if (cSel) {
+          const rAll = document.createRange();
+          rAll.selectNodeContents(activeCell);
+          cSel.removeAllRanges();
+          cSel.addRange(rAll);
+        }
+        return true;
+      }
+      if (e.altKey && !mod && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        e.preventDefault();
+        e.stopPropagation();
+        moveAtomicBlockVertically(tblBlock, e.key === "ArrowUp" ? -1 : 1, { keepActiveCell: activeCell });
+        return true;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        selectWholeTableBlock(tblBlock);
+        return true;
+      }
+      return true;
+    }
+    const selTbl = nb.querySelector(".wn-table-block.is-selected");
+    if (selTbl) {
+      if (mod && !e.altKey && !e.shiftKey && kLow === "a") {
+        e.preventDefault();
+        e.stopPropagation();
+        selectAllEditorContents();
+        return true;
+      }
+      if (e.altKey && !mod && !e.isComposing && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey) {
+          const dupBlocks = createBlockElementsFromMarkdown(serializeTableBlockToMarkdown(selTbl));
+          const dupTbl = dupBlocks?.find((b) => b.getAttribute?.("data-block") === "table");
+          if (dupTbl) {
+            pushHistory(true);
+            if (e.key === "ArrowUp") selTbl.before(dupTbl);
+            else selTbl.after(dupTbl);
+            ensureTrailingEditableLine();
+            selectWholeTableBlock(dupTbl);
+            requestAnimationFrame(() => syncTableHandles(dupTbl));
+            persist(true);
+          }
+        } else {
+          moveAtomicBlockVertically(selTbl, e.key === "ArrowUp" ? -1 : 1, { keepSelected: true });
+        }
+        return true;
+      }
+      if (mod && !e.altKey && kLow === "c") {
+        e.preventDefault();
+        e.stopPropagation();
+        st.lastShadowCopySeq += 1;
+        copyTableBlockToClipboard(selTbl);
+        return true;
+      }
+      if (mod && !e.altKey && kLow === "x") {
+        e.preventDefault();
+        e.stopPropagation();
+        st.lastShadowCutSeq += 1;
+        cutWholeTableBlock(selTbl);
+        return true;
+      }
+      if (e.key === "Backspace" || e.key === "Delete") {
+        e.preventDefault();
+        pushHistory(true);
+        const target = selTbl.previousElementSibling || selTbl.nextElementSibling;
+        selTbl.remove();
+        const fallback = ensureTrailingEditableLine();
+        const focusEl = target && target.parentNode === nb && !isAtomicBlock(target) ? target : fallback;
+        if (focusEl && !isAtomicBlock(focusEl)) {
+          recordCaretLine(focusEl);
+          placeCaretInside(focusEl, true);
+        }
+        persist(true);
+        return true;
+      }
+      if (!mod && !e.altKey && (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowRight")) {
+        e.preventDefault();
+        if (e.key === "Enter") {
+          const firstCell = selTbl.querySelector("th, td");
+          if (firstCell) {
+            focusTableCell(firstCell, false);
+            return true;
+          }
+        }
+        focusEditableLineAfter(selTbl);
+        return true;
+      }
+      if (!mod && !e.altKey && (e.key === "ArrowUp" || e.key === "ArrowLeft")) {
+        e.preventDefault();
+        focusEditableLineBefore(selTbl);
+        return true;
+      }
+      if (e.key === "Escape") {
+        selTbl.classList.remove("is-selected");
+        return true;
+      }
+      if (!mod && !e.altKey && !e.isComposing && e.key.length === 1) {
+        focusEditableLineAfter(selTbl);
+      }
+    }
+    const selImg = nb.querySelector(".wn-img-item.is-selected") || nb.querySelector(".wn-img-block.is-selected");
+    if (selImg) {
+      if (mod && !e.altKey && !e.shiftKey && kLow === "a") {
+        e.preventDefault();
+        e.stopPropagation();
+        selectAllEditorContents();
+        return true;
+      }
+      const selItem = selImg.classList.contains("wn-img-item") ? selImg : selImg.querySelector(".wn-img-item") || selImg;
+      const selBlock = selItem.closest(".wn-img-block") || selImg;
+      if (e.altKey && !mod && !e.shiftKey && !isImeEvent(e) && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        e.preventDefault();
+        e.stopPropagation();
+        moveAtomicBlockVertically(selBlock, e.key === "ArrowUp" ? -1 : 1, { keepSelected: selItem });
+        return true;
+      }
+      if (mod && !e.altKey && kLow === "c") {
+        e.preventDefault();
+        e.stopPropagation();
+        st.lastShadowCopySeq += 1;
+        copyImageBlockToClipboard(selItem);
+        return true;
+      }
+      if (mod && !e.altKey && kLow === "x") {
+        e.preventDefault();
+        e.stopPropagation();
+        st.lastShadowCutSeq += 1;
+        pushHistory(true);
+        copyImageBlockToClipboard(selItem);
+        const target = selBlock.nextElementSibling || selBlock.previousElementSibling;
+        if (selItem.classList.contains("wn-img-item")) {
+          selItem.remove();
+          syncImageBlockLayout(selBlock);
+        } else {
+          selImg.remove();
+        }
+        const fallback = ensureTrailingEditableLine();
+        const focusEl = target && target.parentNode === nb ? target : fallback;
+        if (!selBlock.isConnected && focusEl && focusEl.getAttribute("data-block") !== "image") {
+          recordCaretLine(focusEl);
+          placeCaretInside(focusEl.getAttribute("data-block") === "todo" ? focusEl.querySelector(".wn-todo-text") || focusEl : focusEl, false);
+        }
+        persist(true);
+        showToast2(t2("editor.cutImg"));
+        return true;
+      }
+      if (e.key === "Backspace" || e.key === "Delete") {
+        e.preventDefault();
+        pushHistory(true);
+        const target = selBlock.previousElementSibling || selBlock.nextElementSibling;
+        if (selItem.classList.contains("wn-img-item")) {
+          selItem.remove();
+          syncImageBlockLayout(selBlock);
+        } else {
+          selImg.remove();
+        }
+        const fallback = ensureTrailingEditableLine();
+        const focusEl = target && target.parentNode === nb ? target : fallback;
+        if (!selBlock.isConnected && focusEl) {
+          recordCaretLine(focusEl);
+          if (focusEl.getAttribute("data-block") !== "image") placeCaretInside(focusEl, true);
+        }
+        persist(true);
+        return true;
+      }
+      if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowRight") {
+        e.preventDefault();
+        focusEditableLineAfter(selBlock);
+        if (e.key === "Enter") persist(true);
+        return true;
+      }
+      if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        focusEditableLineBefore(selBlock);
+        return true;
+      }
+      if (e.key === "Escape") {
+        selImg.classList.remove("is-selected");
+        return true;
+      }
+      if (!mod && !e.altKey && !e.isComposing && e.key.length === 1) {
+        focusEditableLineAfter(selBlock);
+      }
+    }
+    const selAtomicOther = nb.querySelector('.wn-code-block.is-selected, .wn-line[data-block="hr"].is-selected');
+    if (selAtomicOther) {
+      const isCode = selAtomicOther.getAttribute("data-block") === "code";
+      if (mod && !e.altKey && !e.shiftKey && kLow === "a") {
+        e.preventDefault();
+        e.stopPropagation();
+        selectAllEditorContents();
+        return true;
+      }
+      if (mod && !e.altKey && kLow === "c") {
+        e.preventDefault();
+        e.stopPropagation();
+        st.lastShadowCopySeq += 1;
+        writePlainTextToClipboard(serializeLineToMarkdown(selAtomicOther), { shadowRoot: st.shadow });
+        return true;
+      }
+      if (mod && !e.altKey && kLow === "x") {
+        e.preventDefault();
+        e.stopPropagation();
+        st.lastShadowCutSeq += 1;
+        writePlainTextToClipboard(serializeLineToMarkdown(selAtomicOther), { shadowRoot: st.shadow });
+        pushHistory(true);
+        const nxt = selAtomicOther.nextElementSibling || selAtomicOther.previousElementSibling;
+        selAtomicOther.remove();
+        const fb = nxt && nxt.parentNode === nb && !isAtomicBlock(nxt) ? nxt : ensureTrailingEditableLine();
+        if (fb && !isAtomicBlock(fb)) {
+          recordCaretLine(fb);
+          placeCaretInside(fb, false);
+        }
+        persist(true);
+        return true;
+      }
+      if (e.altKey && !mod && !e.shiftKey && !isImeEvent(e) && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        e.preventDefault();
+        e.stopPropagation();
+        moveAtomicBlockVertically(selAtomicOther, e.key === "ArrowUp" ? -1 : 1, { keepSelected: true });
+        return true;
+      }
+      if (e.key === "Backspace" || e.key === "Delete") {
+        e.preventDefault();
+        pushHistory(true);
+        const nxt = selAtomicOther.previousElementSibling || selAtomicOther.nextElementSibling;
+        selAtomicOther.remove();
+        const fb = nxt && nxt.parentNode === nb && !isAtomicBlock(nxt) ? nxt : ensureTrailingEditableLine();
+        if (fb && !isAtomicBlock(fb)) {
+          recordCaretLine(fb);
+          placeCaretInside(fb, true);
+        }
+        persist(true);
+        return true;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (isCode) {
+          clearAtomicSelections();
+          selAtomicOther._wnFocusInput?.();
+        } else focusEditableLineAfter(selAtomicOther);
+        return true;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+        e.preventDefault();
+        focusEditableLineAfter(selAtomicOther);
+        return true;
+      }
+      if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        focusEditableLineBefore(selAtomicOther);
+        return true;
+      }
+      if (e.key === "Escape") {
+        selAtomicOther.classList.remove("is-selected");
+        focusEditableLineAfter(selAtomicOther);
+        return true;
+      }
+      if (!mod && !e.altKey && !isImeEvent(e) && e.key.length === 1) focusEditableLineAfter(selAtomicOther);
+    }
+    return false;
+  }
+
+  // src/content/editor/keyboard-shortcuts.js
+  function createShortcutsAndTokenKeydownHandler({
+    nb,
+    allSel,
+    clearAllNoteCtx,
+    getShadowSelection: getShadowSelection2,
+    getFindApi,
+    selectAllEditorContents,
+    clearSelectionInEditor,
+    toggleInlineToken,
+    setLineBlockType,
+    pushHistory,
+    persist,
+    ensureTrailingEditableLine,
+    recordCaretLine,
+    syncLastCaretFromSelection,
+    captureCaretPosition,
+    restoreCaretPosition,
+    cleanupZombieTokens,
+    deleteNonCollapsedSelectionSafely: deleteNonCollapsedSelectionSafely2
+  }) {
+    let pendingCloseChars = null;
+    function consumePendingCloseChar(e, mod) {
+      if (pendingCloseChars && !e.isComposing) {
+        const matchesPending = e.key === pendingCloseChars.ch || pendingCloseChars.ch === "$" && e.key === "￥";
+        if (!mod && !e.altKey && Date.now() - pendingCloseChars.ts < 800 && matchesPending && pendingCloseChars.remaining > 0) {
+          e.preventDefault();
+          pendingCloseChars.remaining -= 1;
+          if (pendingCloseChars.remaining <= 0) pendingCloseChars = null;
+          return true;
+        }
+        if (e.key !== "Shift" && e.key !== "Control" && e.key !== "Meta" && e.key !== "Alt") {
+          pendingCloseChars = null;
+        }
+      }
+      return false;
+    }
+    function handleShortcutsAndTokenKeydown(e, { mod, kLow, sel, range }) {
+      const findApi = getFindApi?.();
+      if (mod && !e.altKey) {
+        if (kLow === "a" && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          selectAllEditorContents();
+          return { handled: true };
+        }
+        if (kLow === "f") {
+          e.preventDefault();
+          e.stopPropagation();
+          allSel.clear();
+          const pre = range && !range.collapsed ? range.toString().replace(/\u200B/g, "").split("\n")[0].trim() : "";
+          findApi?.open({ showReplace: false, prefill: pre });
+          return { handled: true };
+        }
+        if (kLow === "h" && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          allSel.clear();
+          const pre = range && !range.collapsed ? range.toString().replace(/\u200B/g, "").split("\n")[0].trim() : "";
+          findApi?.open({ showReplace: true, prefill: pre });
+          return { handled: true };
+        }
+        if (kLow === "d" && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          allSel.clear();
+          findApi?.handleCtrlD();
+          return { handled: true };
+        }
+        if (e.key === "\\" || e.code === "Backslash") {
+          e.preventDefault();
+          e.stopPropagation();
+          const rClear = allSel.isActive() ? (() => {
+            const r = document.createRange();
+            r.selectNodeContents(nb);
+            return r;
+          })() : null;
+          clearSelectionInEditor(nb, persist, rClear, pushHistory);
+          allSel.clear();
+          return { handled: true };
+        }
+        if (kLow === "k" && e.shiftKey) {
+          if (allSel.isActive()) {
+            e.preventDefault();
+            e.stopPropagation();
+            allSel.clearAllContent(clearAllNoteCtx);
+            return { handled: true };
+          }
+          const curLine = range ? getLineOfNode(nb, range.startContainer) : null;
+          if (curLine) {
+            e.preventDefault();
+            e.stopPropagation();
+            pushHistory(true);
+            if (nb.children.length <= 1) {
+              const fresh = createLineElement("");
+              curLine.replaceWith(fresh);
+              placeCaretInside(fresh, false);
+            } else {
+              const nextFocus = curLine.nextElementSibling || curLine.previousElementSibling;
+              curLine.remove();
+              if (nextFocus && !isAtomicBlock(nextFocus)) {
+                placeCaretInside(nextFocus.getAttribute("data-block") === "todo" ? nextFocus.querySelector(".wn-todo-text") || nextFocus : nextFocus, false);
+              } else {
+                const tail = ensureTrailingEditableLine();
+                placeCaretInside(tail, false);
+              }
+            }
+            persist(true);
+            return { handled: true };
+          }
+        }
+        if (e.key === "Enter" && !e.shiftKey && range) {
+          allSel.clear();
+          const curLine = getLineOfNode(nb, range.startContainer);
+          if (curLine) {
+            e.preventDefault();
+            e.stopPropagation();
+            const curTok = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.(".wn-lp-token.is-src");
+            if (curTok) collapseTokenEl(curTok);
+            pushHistory(true);
+            const blank = createLineElement("");
+            curLine.after(blank);
+            deactivateInactiveLines(nb, blank);
+            blank.classList.add("is-active");
+            recordCaretLine(blank, { offset: 0, atEnd: false });
+            placeCaretInside(blank, false);
+            persist(true);
+            return { handled: true };
+          }
+        }
+        const fmtKind = kLow === "b" ? "bold" : kLow === "i" ? "italic" : kLow === "e" ? "code" : kLow === "m" ? "math" : kLow === "s" && e.shiftKey ? "strike" : kLow === "h" && e.shiftKey ? "highlight" : null;
+        if (fmtKind) {
+          e.preventDefault();
+          if (allSel.isActive()) {
+            if (nb.children.length !== 1 || isAtomicBlock(nb.firstElementChild)) return { handled: true };
+            const sr = document.createRange();
+            sr.selectNodeContents(nb.firstElementChild);
+            sel?.removeAllRanges();
+            sel?.addRange(sr);
+            allSel.clear();
+          }
+          toggleInlineToken(nb, fmtKind, persist, null, pushHistory);
+          return { handled: true };
+        }
+        if (["1", "2", "3", "0"].includes(kLow)) {
+          if (allSel.isActive() && (nb.children.length > 1 || isAtomicBlock(nb.firstElementChild))) {
+            e.preventDefault();
+            return { handled: true };
+          }
+          const line = allSel.isActive() ? nb.firstElementChild : range ? getLineOfNode(nb, range.startContainer) : null;
+          if (line && !isAtomicBlock(line)) {
+            e.preventDefault();
+            allSel.clear();
+            setLineBlockType(nb, line, kLow === "0" ? "p" : `h${kLow}`, persist, pushHistory);
+            return { handled: true };
+          }
+        }
+      }
+      if (!range) return { handled: true };
+      if (!e.isComposing && (e.key === "Backspace" || e.key === "Delete")) {
+        const startNode = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+        const endNode = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+        const startDelimiter = startNode?.closest?.(".wn-d-open, .wn-d-close");
+        const endDelimiter = endNode?.closest?.(".wn-d-open, .wn-d-close");
+        if (startDelimiter && startDelimiter === endDelimiter) {
+          const token = startDelimiter.closest(".wn-lp-token.is-src");
+          if (token) {
+            e.preventDefault();
+            e.stopPropagation();
+            pushHistory(true);
+            unwrapInlineToken(token, startDelimiter.classList.contains("wn-d-open"), persist);
+            return { handled: true };
+          }
+        }
+        const startPrefix = startNode?.closest?.(".wn-block-prefix");
+        const endPrefix = endNode?.closest?.(".wn-block-prefix");
+        if (startPrefix && startPrefix === endPrefix && !range.collapsed && range.toString() === startPrefix.textContent) {
+          const line = getLineOfNode(nb, startPrefix);
+          if (line) {
+            e.preventDefault();
+            e.stopPropagation();
+            pushHistory(true);
+            startPrefix.textContent = "";
+            applyBlockPrefixEdit(line, startPrefix);
+            persist(true);
+            return { handled: true };
+          }
+        }
+      }
+      if (e.altKey && !mod && !e.isComposing && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        const curLine = getLineOfNode(nb, range.startContainer);
+        if (curLine) {
+          const curTok = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.(".wn-lp-token.is-src");
+          if (curTok) collapseTokenEl(curTok);
+          const caretSnap = captureCaretPosition();
+          if (e.shiftKey) {
+            if (!isAtomicBlock(curLine)) {
+              e.preventDefault();
+              e.stopPropagation();
+              allSel.clear();
+              pushHistory(true);
+              const dup = createLineElement(serializeLineToMarkdown(curLine));
+              if (e.key === "ArrowUp") curLine.before(dup);
+              else curLine.after(dup);
+              renumberOrderedLists(nb);
+              const newIdx = Array.prototype.indexOf.call(nb.children, dup);
+              restoreCaretPosition({ lineIdx: newIdx, offset: caretSnap.offset, atEnd: caretSnap.atEnd });
+              persist(true);
+              return { handled: true };
+            }
+          } else {
+            const sib = e.key === "ArrowUp" ? curLine.previousElementSibling : curLine.nextElementSibling;
+            if (sib) {
+              e.preventDefault();
+              e.stopPropagation();
+              allSel.clear();
+              pushHistory(true);
+              if (e.key === "ArrowUp") sib.before(curLine);
+              else sib.after(curLine);
+              renumberOrderedLists(nb);
+              const newIdx = Array.prototype.indexOf.call(nb.children, curLine);
+              restoreCaretPosition({ lineIdx: newIdx, offset: caretSnap.offset, atEnd: caretSnap.atEnd });
+              persist(true);
+              return { handled: true };
+            }
+          }
+        }
+      }
+      if ((e.key === "Backspace" || e.key === "Delete") && !range.collapsed && !e.isComposing) {
+        const sTokBody = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.(".wn-tok-body");
+        const eTokBody = (range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement)?.closest?.(".wn-tok-body");
+        if (sTokBody && sTokBody === eTokBody) {
+          const tok = sTokBody.closest(".wn-lp-token.is-src");
+          const kind = tok?.getAttribute("data-kind");
+          const spec = kind ? TOKEN_SPEC[kind] : null;
+          if (tok && spec) {
+            e.preventDefault();
+            pushHistory(true);
+            range.deleteContents();
+            const remainingClean = sTokBody.textContent.replace(/\u200B/g, "");
+            if (!remainingClean) {
+              sTokBody.textContent = "​";
+              tok.setAttribute("data-md", spec.open + spec.close);
+              placeCaretInside(sTokBody, true);
+            } else {
+              tok.setAttribute("data-md", spec.open + remainingClean + spec.close);
+              const nr = document.createRange();
+              nr.setStart(range.startContainer, Math.min(range.startOffset, range.startContainer.textContent?.length ?? range.startContainer.childNodes.length));
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            }
+            if (kind === "mathblk") syncMathBlockLivePreview(tok);
+            persist(true);
+            return { handled: true };
+          }
+        }
+        if (selectionTouchesUneditableOrMultiLine(nb, range)) {
+          e.preventDefault();
+          deleteNonCollapsedSelectionSafely2(range);
+          return { handled: true };
+        }
+      }
+      if (!mod && !e.altKey && !e.isComposing && !range.collapsed && e.key.length === 1 && selectionTouchesUneditableOrMultiLine(nb, range)) {
+        deleteNonCollapsedSelectionSafely2(range);
+        sel = getShadowSelection2();
+        range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+        if (!range) return { handled: true };
+      }
+      const activeTok = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.(".wn-lp-token.is-src");
+      if (activeTok && !e.isComposing) {
+        const kind = activeTok.getAttribute("data-kind");
+        const spec = kind ? TOKEN_SPEC[kind] : null;
+        const body = activeTok.querySelector(".wn-tok-body");
+        if (!body) {
+          if (e.key === "Backspace" || e.key === "Delete") {
+            e.preventDefault();
+            cleanupZombieTokens(nb);
+            persist(true);
+            return { handled: true };
+          }
+        } else if (spec && range.collapsed) {
+          const innerClean = body.textContent.replace(/\u200B/g, "");
+          const activeTokNode = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+          const activeDelimiter = activeTokNode?.closest?.(".wn-d-open, .wn-d-close");
+          if (activeDelimiter) {
+            if (e.key === "Enter") e.preventDefault();
+            return { handled: true };
+          }
+          const headR = document.createRange();
+          headR.selectNodeContents(body);
+          headR.setEnd(range.startContainer, range.startOffset);
+          const atStart = headR.toString().replace(/\u200B/g, "").length === 0;
+          const tailR = document.createRange();
+          tailR.selectNodeContents(body);
+          tailR.setStart(range.endContainer, range.endOffset);
+          const atEnd = tailR.toString().replace(/\u200B/g, "").length === 0;
+          if (innerClean.length === 1 && (e.key === "Backspace" && !atStart || e.key === "Delete" && !atEnd)) {
+            e.preventDefault();
+            pushHistory(true);
+            body.textContent = "​";
+            activeTok.setAttribute("data-md", spec.open + spec.close);
+            if (kind === "mathblk") syncMathBlockLivePreview(activeTok);
+            placeCaretInside(body, true);
+            persist(true);
+            return { handled: true };
+          }
+          if (kind === "math" && (e.key === "$" || e.key === "￥") && !mod && !e.altKey && innerClean.length === 0) {
+            e.preventDefault();
+            activeTok.setAttribute("data-kind", "mathblk");
+            activeTok.setAttribute("data-md", "$$$$");
+            const dOpen = activeTok.querySelector(".wn-d-open");
+            const dClose = activeTok.querySelector(".wn-d-close");
+            if (dOpen) dOpen.textContent = "$$";
+            if (dClose) dClose.textContent = "$$";
+            syncMathBlockLivePreview(activeTok);
+            placeCaretInside(body, true);
+            return { handled: true };
+          }
+          if ((e.key === "Backspace" || e.key === "Delete") && innerClean.length === 0) {
+            e.preventDefault();
+            if (kind === "mathblk") {
+              activeTok.setAttribute("data-kind", "math");
+              activeTok.setAttribute("data-md", "$$");
+              const dOpen = activeTok.querySelector(".wn-d-open");
+              const dClose = activeTok.querySelector(".wn-d-close");
+              if (dOpen) dOpen.textContent = "$";
+              if (dClose) dClose.textContent = "$";
+              syncMathBlockLivePreview(activeTok);
+              placeCaretInside(body, true);
+              return { handled: true };
+            }
+            const curLine = getLineOfNode(nb, activeTok);
+            const prev = activeTok.previousSibling;
+            const next = activeTok.nextSibling;
+            activeTok.remove();
+            if (prev && prev.nodeType === 3) {
+              const nr = document.createRange();
+              nr.setStart(prev, prev.textContent.length);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            } else if (next && next.nodeType === 3) {
+              const nr = document.createRange();
+              nr.setStart(next, 0);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            } else if (curLine) {
+              if (!getLineText(curLine) && !curLine.querySelector("img, .wn-lp-token")) {
+                curLine.innerHTML = "<br>";
+              }
+              placeCaretInside(curLine, false);
+            }
+            persist(true);
+            return { handled: true };
+          }
+          if (innerClean.length > 0 && (e.key === "Backspace" && atStart || e.key === "Delete" && atEnd)) {
+            e.preventDefault();
+            pushHistory(true);
+            unwrapInlineToken(activeTok, e.key === "Backspace", persist);
+            return { handled: true };
+          }
+          if (kind === "mathblk" && e.key === "Enter" && e.shiftKey) {
+            e.preventDefault();
+            const brNode = document.createTextNode(" \\\\ ");
+            range.insertNode(brNode);
+            const nr = document.createRange();
+            nr.setStartAfter(brNode);
+            nr.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(nr);
+            activeTok.setAttribute("data-md", "$$" + body.textContent.replace(/\u200B/g, "") + "$$");
+            syncMathBlockLivePreview(activeTok);
+            persist(true);
+            return { handled: true };
+          }
+          if (kind === "mathblk" && e.key === "Enter" && !e.shiftKey && innerClean.length > 0) {
+            e.preventDefault();
+            const curLine = getLineOfNode(nb, activeTok);
+            collapseTokenEl(activeTok);
+            if (curLine) {
+              const nextLine = createLineElement("");
+              curLine.after(nextLine);
+              deactivateInactiveLines(nb, nextLine);
+              nextLine.classList.add("is-active");
+              recordCaretLine(nextLine);
+              placeCaretInside(nextLine, false);
+            }
+            persist(true);
+            return { handled: true };
+          }
+          if (e.key === "ArrowLeft" && atStart) {
+            e.preventDefault();
+            const dOpen = activeTok.querySelector(".wn-d-open");
+            if (dOpen) placeCaretInside(dOpen, true);
+            else exitActiveTokenLeft(activeTok, nb, () => persist(true));
+            return { handled: true };
+          }
+          if (e.key === "Tab" && !e.shiftKey) {
+            e.preventDefault();
+            if (tryJumpOverClosingPair(range, sel, body)) {
+              syncLastCaretFromSelection();
+              return { handled: true };
+            }
+            exitActiveToken(activeTok, nb, () => persist(true));
+            return { handled: true };
+          }
+          const closeCh = spec.close[0];
+          const closeMatchesKey = e.key === closeCh || closeCh === "$" && e.key === "￥";
+          const exitedByCloseChar = closeMatchesKey && atEnd && innerClean.length > 0 && !mod && !e.altKey;
+          if (e.key === "ArrowRight" && atEnd) {
+            e.preventDefault();
+            const dClose = activeTok.querySelector(".wn-d-close");
+            if (dClose) placeCaretInside(dClose, false);
+            else exitActiveToken(activeTok, nb, () => persist(true));
+            return { handled: true };
+          }
+          if (exitedByCloseChar) {
+            e.preventDefault();
+            exitActiveToken(activeTok, nb, () => persist(true));
+            if (exitedByCloseChar && spec.close.length > 1) {
+              pendingCloseChars = { ch: closeCh, remaining: spec.close.length - 1, ts: Date.now() };
+            }
+            return { handled: true };
+          }
+        }
+      }
+      return { handled: false, sel, range, activeTok };
+    }
+    return { consumePendingCloseChar, handleShortcutsAndTokenKeydown };
+  }
+
+  // src/content/editor/keyboard-delete.js
+  function getMeaningfulBoundaryChild(root, fromEnd = false) {
+    if (!root) return null;
+    let cur = fromEnd ? root.lastChild : root.firstChild;
+    while (cur) {
+      if (cur.nodeType === 3) {
+        if (cur.textContent.replace(/\u200B/g, "").length > 0) return cur;
+      } else if (cur.nodeType === 1) {
+        if (cur.tagName !== "BR") return cur;
+      }
+      cur = fromEnd ? cur.previousSibling : cur.nextSibling;
+    }
+    return null;
+  }
+  function createDeleteKeyHandler({
+    nb,
+    getShadowSelection: getShadowSelection2,
+    pushHistory,
+    persist,
+    clearAtomicSelections,
+    cleanupZombieTokens,
+    handleBlockAndInlineTriggers
+  }) {
+    function runNativeOrManualDelete(isBackward, range) {
+      const sel = getShadowSelection2();
+      const beforeHtml = nb.innerHTML;
+      try {
+        document.execCommand(isBackward ? "delete" : "forwardDelete");
+      } catch (_) {
+      }
+      cleanupZombieTokens(nb);
+      if (nb.innerHTML !== beforeHtml) return true;
+      if (!range || !sel) return false;
+      const curLine = getLineOfNode(nb, range.startContainer);
+      if (!curLine || isAtomicBlock(curLine)) return false;
+      if (!range.collapsed) {
+        pushHistory(true);
+        range.deleteContents();
+        if (!getLineText(curLine) && !curLine.querySelector("img, .wn-lp-token")) {
+          curLine.innerHTML = "<br>";
+          placeCaretInside(curLine, false);
+        }
+        persist(true);
+        return true;
+      }
+      if (range.startContainer.nodeType === 3) {
+        const tn = range.startContainer;
+        const txt = tn.textContent || "";
+        const off = range.startOffset;
+        if (isBackward && off > 0) {
+          const delLen = off >= 2 && txt.charCodeAt(off - 1) >= 56320 && txt.charCodeAt(off - 1) <= 57343 ? 2 : 1;
+          pushHistory(true);
+          tn.textContent = txt.slice(0, off - delLen) + txt.slice(off);
+          const nr = document.createRange();
+          nr.setStart(tn, off - delLen);
+          nr.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(nr);
+          if (!getLineText(curLine) && !curLine.querySelector("img, .wn-lp-token")) {
+            curLine.innerHTML = "<br>";
+            placeCaretInside(curLine, false);
+          } else {
+            handleBlockAndInlineTriggers(null);
+          }
+          persist(true);
+          return true;
+        }
+        if (!isBackward && off < txt.length) {
+          const delLen = off + 1 < txt.length && txt.charCodeAt(off) >= 55296 && txt.charCodeAt(off) <= 56319 ? 2 : 1;
+          pushHistory(true);
+          tn.textContent = txt.slice(0, off) + txt.slice(off + delLen);
+          const nr = document.createRange();
+          nr.setStart(tn, off);
+          nr.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(nr);
+          if (!getLineText(curLine) && !curLine.querySelector("img, .wn-lp-token")) {
+            curLine.innerHTML = "<br>";
+            placeCaretInside(curLine, false);
+          } else {
+            handleBlockAndInlineTriggers(null);
+          }
+          persist(true);
+          return true;
+        }
+      }
+      return false;
+    }
+    function handleCollapsedDeleteKeydown(e, { sel, range, line, blk, activeTok }) {
+      if (!activeTok && e.key === "Backspace" && range.collapsed) {
+        if (range.startContainer.nodeType === 1) {
+          const elNode = range.startContainer;
+          const off = range.startOffset;
+          if (off > 0) {
+            let prevChild = elNode.childNodes[off - 1];
+            while (prevChild && prevChild.nodeType === 3 && /^\u200B*$/.test(prevChild.textContent)) {
+              const p = prevChild.previousSibling;
+              prevChild.remove();
+              prevChild = p;
+            }
+            if (prevChild && prevChild.nodeType === 1 && prevChild.classList?.contains("wn-lp-token")) {
+              e.preventDefault();
+              const expanded = expandTokenEl(prevChild);
+              placeCaretInside(expanded.querySelector(".wn-tok-body") || expanded, true);
+              return true;
+            }
+            if (prevChild && prevChild.nodeType === 3 && prevChild.textContent.length > 0) {
+              const nr = document.createRange();
+              nr.setStart(prevChild, prevChild.textContent.length);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            }
+          }
+        }
+        const curRange = sel.rangeCount > 0 ? sel.getRangeAt(0) : range;
+        if (curRange.startContainer.nodeType === 3) {
+          const tn = curRange.startContainer;
+          const off = curRange.startOffset;
+          const before = tn.textContent.slice(0, off);
+          if (before.length > 0 && /^\u200B+$/.test(before)) {
+            tn.textContent = tn.textContent.slice(off);
+            const prevSib = tn.previousSibling;
+            if (prevSib && prevSib.nodeType === 1 && prevSib.classList?.contains("wn-lp-token")) {
+              e.preventDefault();
+              if (tn.textContent === "") tn.remove();
+              const expanded = expandTokenEl(prevSib);
+              placeCaretInside(expanded.querySelector(".wn-tok-body") || expanded, true);
+              return true;
+            } else if (prevSib && prevSib.nodeType === 3 && prevSib.textContent.length > 0) {
+              if (tn.textContent === "") tn.remove();
+              const nr = document.createRange();
+              nr.setStart(prevSib, prevSib.textContent.length);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            } else {
+              const nr = document.createRange();
+              nr.setStart(tn, 0);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            }
+          } else if (before.endsWith("​")) {
+            const mZ = before.match(/\u200B+$/);
+            const zLen = mZ ? mZ[0].length : 0;
+            if (zLen > 0) {
+              tn.textContent = tn.textContent.slice(0, off - zLen) + tn.textContent.slice(off);
+              const nr = document.createRange();
+              nr.setStart(tn, off - zLen);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            }
+          } else if (off === 0 && tn.previousSibling && tn.previousSibling.nodeType === 1 && tn.previousSibling.classList?.contains("wn-lp-token")) {
+            e.preventDefault();
+            const expanded = expandTokenEl(tn.previousSibling);
+            placeCaretInside(expanded.querySelector(".wn-tok-body") || expanded, true);
+            return true;
+          }
+        }
+        const checkR = sel.rangeCount > 0 ? sel.getRangeAt(0) : curRange;
+        if (blk === "p") {
+          const preLineR = document.createRange();
+          preLineR.selectNodeContents(line);
+          preLineR.setEnd(checkR.startContainer, checkR.startOffset);
+          if (preLineR.toString().replace(/\u200B/g, "").length === 0) {
+            const prevLine = line.previousElementSibling;
+            if (prevLine) {
+              if (isAtomicBlock(prevLine)) {
+                e.preventDefault();
+                if (prevLine.getAttribute("data-block") === "hr") {
+                  pushHistory(true);
+                  prevLine.remove();
+                  persist(true);
+                  return true;
+                }
+                const isCurEmpty = !getLineText(line).trim() && !line.querySelector("img, .wn-lp-token");
+                if (isCurEmpty && nb.children.length > 1) {
+                  pushHistory(true);
+                  line.remove();
+                  persist(true);
+                }
+                clearAtomicSelections();
+                const targetSel = prevLine.getAttribute("data-block") === "image" ? prevLine.querySelector(".wn-img-item") || prevLine : prevLine;
+                targetSel.classList.add("is-selected");
+                sel.removeAllRanges();
+                return true;
+              }
+              const prevRoot = prevLine.getAttribute("data-block") === "todo" ? prevLine.querySelector(".wn-todo-text") || prevLine : prevLine;
+              const prevLast = getMeaningfulBoundaryChild(prevRoot, true);
+              if (prevLast && prevLast.nodeType === 1 && prevLast.classList?.contains("wn-lp-token")) {
+                e.preventDefault();
+                pushHistory(true);
+                const marker = document.createTextNode("​");
+                prevRoot.appendChild(marker);
+                while (line.firstChild) {
+                  if (line.firstChild.nodeName === "BR" && !line.firstChild.nextSibling) {
+                    line.firstChild.remove();
+                    break;
+                  }
+                  prevRoot.appendChild(line.firstChild);
+                }
+                line.remove();
+                const nr = document.createRange();
+                nr.setStart(marker, 1);
+                nr.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(nr);
+                persist(true);
+                return true;
+              }
+            }
+          }
+        }
+      }
+      if (!activeTok && e.key === "Delete" && range.collapsed) {
+        const targetRoot = blk === "todo" ? line.querySelector(".wn-todo-text") || line : line;
+        if (range.startContainer.nodeType === 3) {
+          const tn = range.startContainer;
+          const off = range.startOffset;
+          const after = tn.textContent.slice(off);
+          if (after.length > 0 && /^\u200B+$/.test(after)) {
+            tn.textContent = tn.textContent.slice(0, off);
+            const nextSib = tn.nextSibling;
+            if (nextSib && nextSib.nodeType === 1 && nextSib.classList?.contains("wn-lp-token")) {
+              e.preventDefault();
+              if (tn.textContent === "") tn.remove();
+              const expanded = expandTokenEl(nextSib);
+              placeCaretInside(expanded.querySelector(".wn-tok-body") || expanded, false);
+              return true;
+            }
+          } else if (after.startsWith("​")) {
+            const mZ = after.match(/^\u200B+/);
+            const zLen = mZ ? mZ[0].length : 0;
+            if (zLen > 0) {
+              tn.textContent = tn.textContent.slice(0, off) + tn.textContent.slice(off + zLen);
+              const nr = document.createRange();
+              nr.setStart(tn, off);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            }
+          } else if (off === tn.textContent.length && tn.nextSibling && tn.nextSibling.nodeType === 1 && tn.nextSibling.classList?.contains("wn-lp-token")) {
+            e.preventDefault();
+            const expanded = expandTokenEl(tn.nextSibling);
+            placeCaretInside(expanded.querySelector(".wn-tok-body") || expanded, false);
+            return true;
+          }
+        } else if (range.startContainer.nodeType === 1) {
+          const elNode = range.startContainer;
+          const off = range.startOffset;
+          let nextChild = elNode.childNodes[off];
+          while (nextChild && nextChild.nodeType === 3 && /^\u200B*$/.test(nextChild.textContent)) {
+            const n = nextChild.nextSibling;
+            nextChild.remove();
+            nextChild = n;
+          }
+          if (nextChild && nextChild.nodeType === 1 && nextChild.classList?.contains("wn-lp-token")) {
+            e.preventDefault();
+            const expanded = expandTokenEl(nextChild);
+            placeCaretInside(expanded.querySelector(".wn-tok-body") || expanded, false);
+            return true;
+          }
+        }
+        const curDelR = sel.rangeCount > 0 ? sel.getRangeAt(0) : range;
+        const postLineR = document.createRange();
+        postLineR.selectNodeContents(targetRoot);
+        postLineR.setStart(curDelR.startContainer, curDelR.startOffset);
+        if (postLineR.toString().replace(/\u200B/g, "").length === 0) {
+          const nextLine = line.nextElementSibling;
+          if (nextLine) {
+            if (isAtomicBlock(nextLine)) {
+              e.preventDefault();
+              if (nextLine.getAttribute("data-block") === "hr") {
+                pushHistory(true);
+                nextLine.remove();
+                persist(true);
+                return true;
+              }
+              const isCurEmpty = !getLineText(targetRoot).trim() && !targetRoot.querySelector("img, .wn-lp-token");
+              if (isCurEmpty && nb.children.length > 1) {
+                pushHistory(true);
+                line.remove();
+                persist(true);
+              }
+              clearAtomicSelections();
+              const targetSel = nextLine.getAttribute("data-block") === "image" ? nextLine.querySelector(".wn-img-item") || nextLine : nextLine;
+              targetSel.classList.add("is-selected");
+              sel.removeAllRanges();
+              return true;
+            }
+            const nextRoot = nextLine.getAttribute("data-block") === "todo" ? nextLine.querySelector(".wn-todo-text") || nextLine : nextLine;
+            const nextFirst = getMeaningfulBoundaryChild(nextRoot, false);
+            if (nextFirst && nextFirst.nodeType === 1 && nextFirst.classList?.contains("wn-lp-token")) {
+              e.preventDefault();
+              pushHistory(true);
+              if (targetRoot.childNodes.length === 1 && targetRoot.firstChild.nodeName === "BR") targetRoot.innerHTML = "";
+              const marker = document.createTextNode("​");
+              targetRoot.appendChild(marker);
+              while (nextRoot.firstChild) {
+                if (nextRoot.firstChild.nodeName === "BR" && !nextRoot.firstChild.nextSibling) {
+                  nextRoot.firstChild.remove();
+                  break;
+                }
+                targetRoot.appendChild(nextRoot.firstChild);
+              }
+              nextLine.remove();
+              const nr = document.createRange();
+              nr.setStart(marker, 1);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+              persist(true);
+              return true;
+            }
+          }
+        }
+      }
+      const rangeNodeForBlock = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+      const inBlockPrefix = !!rangeNodeForBlock?.closest?.(".wn-block-prefix");
+      if (e.key === "Backspace" && range.collapsed && blk !== "p" && !inBlockPrefix) {
+        const targetRoot = blk === "todo" ? line.querySelector(".wn-todo-text") || line : line;
+        const preR = document.createRange();
+        preR.selectNodeContents(targetRoot);
+        const sourcePrefix = line.querySelector(":scope > .wn-block-prefix");
+        if (sourcePrefix && targetRoot === line) preR.setStartAfter(sourcePrefix);
+        preR.setEnd(range.startContainer, range.startOffset);
+        if (preR.toString().replace(/\u200B/g, "").length === 0) {
+          e.preventDefault();
+          const ind = Number(line.getAttribute("data-indent") || 0);
+          if ((blk === "ul" || blk === "ol" || blk === "todo") && ind > 0) {
+            line.setAttribute("data-indent", String(ind - 1));
+            line.style.setProperty("--indent", String(ind - 1));
+            renumberOrderedLists(nb);
+            syncBlockSourcePrefix(line, true);
+          } else if (blk === "todo") {
+            const txt = serializeInlineNodes(targetRoot);
+            const pLine = createLineElement(txt);
+            pLine.classList.add("is-active");
+            line.replaceWith(pLine);
+            placeCaretInside(pLine, false);
+          } else {
+            line.setAttribute("data-block", "p");
+            line.removeAttribute("data-ol-num");
+            line.removeAttribute("data-indent");
+            line.style.removeProperty("--indent");
+            syncBlockSourcePrefix(line, false);
+            placeCaretInside(line, false);
+            renumberOrderedLists(nb);
+          }
+          persist();
+          return true;
+        }
+      }
+      return false;
+    }
+    return { handleCollapsedDeleteKeydown, runNativeOrManualDelete };
+  }
+
+  // src/content/editor/keyboard-line.js
+  function handleLineNavigationKeydown(e, {
+    nb,
+    sel,
+    range,
+    line,
+    blk,
+    clearAtomicSelections,
+    syncLastCaretFromSelection,
+    persist
+  }) {
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !e.shiftKey && range.collapsed) {
+      const sibling = e.key === "ArrowDown" ? line.nextElementSibling : line.previousElementSibling;
+      if (sibling && isAtomicBlock(sibling)) {
+        e.preventDefault();
+        clearAtomicSelections();
+        if (sibling.getAttribute("data-block") === "code") {
+          sibling._wnFocusInput?.();
+          return true;
+        }
+        const targetSel = sibling.getAttribute("data-block") === "image" ? sibling.querySelector(".wn-img-item") || sibling : sibling;
+        targetSel.classList.add("is-selected");
+        sel.removeAllRanges();
+        return true;
+      }
+    }
+    if (e.key === "Tab") {
+      e.preventDefault();
+      if (!e.shiftKey && tryJumpOverClosingPair(range, sel, line)) {
+        syncLastCaretFromSelection();
+        return true;
+      }
+      if (blk === "ul" || blk === "ol" || blk === "todo") {
+        let ind = Number(line.getAttribute("data-indent") || 0);
+        ind = e.shiftKey ? Math.max(0, ind - 1) : Math.min(3, ind + 1);
+        line.setAttribute("data-indent", String(ind));
+        line.style.setProperty("--indent", String(ind));
+        if (blk === "ol" || blk === "ul" || blk === "todo") renumberOrderedLists(nb);
+        syncBlockSourcePrefix(line, true);
+        persist(true);
+        return true;
+      }
+      if (!e.shiftKey) {
+        if (!range.collapsed) range.deleteContents();
+        const tabNode = document.createTextNode("  ");
+        range.insertNode(tabNode);
+        const nr = document.createRange();
+        nr.setStartAfter(tabNode);
+        nr.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nr);
+        persist(true);
+      } else if (range.collapsed && range.startContainer.nodeType === 3) {
+        const tn = range.startContainer;
+        const off = range.startOffset;
+        const before = tn.textContent.slice(0, off);
+        const rm = before.endsWith("  ") ? 2 : before.endsWith(" ") ? 1 : 0;
+        if (rm > 0) {
+          tn.textContent = tn.textContent.slice(0, off - rm) + tn.textContent.slice(off);
+          const nr = document.createRange();
+          nr.setStart(tn, off - rm);
+          nr.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(nr);
+          persist(true);
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+  function handleEnterKeydown(e, {
+    nb,
+    range,
+    line,
+    blk,
+    activeTok,
+    pushHistory,
+    persist,
+    ensureTrailingEditableLine,
+    wireCodeBlockCallbacks,
+    focusTableCell,
+    recordCaretLine
+  }) {
+    if (e.key !== "Enter" || e.shiftKey) return false;
+    e.preventDefault();
+    if (activeTok) collapseTokenEl(activeTok);
+    const lineText = getLineText(blk === "todo" ? line.querySelector(".wn-todo-text") || line : line).trim();
+    const codeEnterM = blk === "p" ? matchFenceOpen(lineText) : null;
+    if (codeEnterM) {
+      pushHistory(true);
+      const codeEl = createCodeBlockElement({ lang: codeEnterM.lang, code: "", autoFocus: true });
+      line.replaceWith(codeEl);
+      wireCodeBlockCallbacks(codeEl);
+      ensureTrailingEditableLine();
+      persist(true);
+      return true;
+    }
+    if (blk === "p" && isTableSeparatorLine(lineText)) {
+      const prevLine = line.previousElementSibling;
+      if (prevLine && (prevLine.getAttribute("data-block") || "p") === "p") {
+        const prevMd = serializeLineToMarkdown(prevLine);
+        if (prevMd.includes("|")) {
+          pushHistory(true);
+          const headers = splitTableRow(prevMd);
+          const aligns = splitTableRow(lineText).map(parseTableAlign);
+          const tblEl = createTableBlockElement({ headers, aligns, rows: [headers.map(() => "")] });
+          prevLine.replaceWith(tblEl);
+          line.remove();
+          ensureTrailingEditableLine();
+          const firstTd = tblEl.querySelector("tbody td") || tblEl.querySelector("th");
+          if (firstTd) focusTableCell(firstTd, false);
+          persist(true);
+          return true;
+        }
+      }
+    }
+    if (!lineText && ["ul", "ol", "quote", "todo"].includes(blk)) {
+      const ind = Number(line.getAttribute("data-indent") || 0);
+      if ((blk === "ul" || blk === "ol" || blk === "todo") && ind > 0) {
+        line.setAttribute("data-indent", String(ind - 1));
+        line.style.setProperty("--indent", String(ind - 1));
+        renumberOrderedLists(nb);
+        syncBlockSourcePrefix(line, true);
+      } else {
+        const pLine = createLineElement("");
+        pLine.classList.add("is-active");
+        line.replaceWith(pLine);
+        placeCaretInside(pLine, false);
+        renumberOrderedLists(nb);
+      }
+      persist();
+      return true;
+    }
+    const contentRoot = blk === "todo" ? line.querySelector(".wn-todo-text") || line : line;
+    const tailR = document.createRange();
+    tailR.selectNodeContents(contentRoot);
+    tailR.setStart(range.endContainer, range.endOffset);
+    const tailFrag = tailR.extractContents();
+    if (!contentRoot.textContent.replace(/\u200B/g, "") && !contentRoot.querySelector("img")) {
+      contentRoot.innerHTML = "<br>";
+    }
+    let nextLine;
+    if (blk === "ul") {
+      nextLine = createLineElement("- ");
+      const ind = line.getAttribute("data-indent") || "0";
+      nextLine.setAttribute("data-indent", ind);
+      nextLine.style.setProperty("--indent", ind);
+    } else if (blk === "ol") {
+      const nextNum = Number(line.getAttribute("data-ol-num") || "1") + 1;
+      nextLine = createLineElement(`${nextNum}. `);
+      const ind = line.getAttribute("data-indent") || "0";
+      nextLine.setAttribute("data-indent", ind);
+      nextLine.style.setProperty("--indent", ind);
+    } else if (blk === "todo") {
+      nextLine = createLineElement("- [ ] ");
+      const ind = line.getAttribute("data-indent") || "0";
+      nextLine.setAttribute("data-indent", ind);
+      nextLine.style.setProperty("--indent", ind);
+    } else if (blk === "quote") {
+      nextLine = createLineElement("> ");
+    } else {
+      nextLine = createLineElement("");
+    }
+    const nextTarget = nextLine.getAttribute("data-block") === "todo" ? nextLine.querySelector(".wn-todo-text") : nextLine;
+    if (tailFrag.textContent.replace(/\u200B/g, "") || tailFrag.querySelector?.("*")) {
+      nextTarget.innerHTML = "";
+      nextTarget.appendChild(tailFrag);
+    }
+    deactivateInactiveLines(nb, nextLine);
+    nextLine.classList.add("is-active");
+    line.after(nextLine);
+    if (blk === "ol" || blk === "ul" || blk === "todo") renumberOrderedLists(nb);
+    placeCaretInside(nextTarget, false);
+    recordCaretLine(nextLine, { offset: 0, atEnd: false });
+    requestAnimationFrame(() => {
+      const wrap = nb.closest(".nb-wrap");
+      if (!wrap) return;
+      const lr = nextLine.getBoundingClientRect();
+      const wr = wrap.getBoundingClientRect();
+      if (lr.bottom > wr.bottom - 14) {
+        wrap.scrollTop += lr.bottom - wr.bottom + 24;
+      } else if (lr.top < wr.top + 8) {
+        wrap.scrollTop -= wr.top - lr.top + 16;
+      }
+    });
+    persist(true);
     return true;
+  }
+
+  // src/content/editor/append-markdown.js
+  function createAppendMarkdownHandler({
+    nb,
+    pushHistory,
+    persist,
+    ensureTrailingEditableLine,
+    recordCaretLine,
+    buildRangeAtCaretPos,
+    getLastCaretLineIdx,
+    getLastCaretPos,
+    setLastCaret
+  }) {
+    return function appendMarkdown(mdSnippet) {
+      const clean = (mdSnippet || "").trim();
+      if (!clean) return false;
+      const newLines = createBlockElementsFromMarkdown(clean, { enforceLimit: true });
+      if (!newLines || newLines.length === 0) return false;
+      pushHistory(true);
+      let lastInserted = null;
+      const isOnlyEmpty = nb.children.length === 1 && !isAtomicBlock(nb.firstChild) && !nb.firstChild.textContent.replace(/\u200B/g, "").trim() && !nb.firstChild.querySelector("img");
+      const lastCaretPos = getLastCaretPos();
+      const refIdx = lastCaretPos && typeof lastCaretPos.lineIdx === "number" ? lastCaretPos.lineIdx : getLastCaretLineIdx();
+      if (isOnlyEmpty) {
+        nb.innerHTML = "";
+        newLines.forEach((el) => nb.appendChild(el));
+        lastInserted = newLines[newLines.length - 1];
+        ensureTrailingEditableLine();
+        recordCaretLine(lastInserted, { atEnd: true });
+      } else if (refIdx >= 0 && refIdx < nb.children.length) {
+        const refLine = nb.children[refIdx];
+        const refEmpty = !isAtomicBlock(refLine) && !refLine.textContent.replace(/\u200B/g, "").trim() && !refLine.querySelector("img");
+        if (refEmpty) {
+          const frag = document.createDocumentFragment();
+          newLines.forEach((el) => frag.appendChild(el));
+          refLine.replaceWith(frag);
+          lastInserted = newLines[newLines.length - 1];
+          ensureTrailingEditableLine();
+          recordCaretLine(lastInserted, { atEnd: true });
+        } else if (isAtomicBlock(refLine)) {
+          let anchor = refLine;
+          newLines.forEach((el) => {
+            anchor.after(el);
+            anchor = el;
+          });
+          lastInserted = newLines[newLines.length - 1];
+          ensureTrailingEditableLine();
+          recordCaretLine(lastInserted, { atEnd: true });
+        } else {
+          const isSingleInline = !clean.includes("\n") && newLines.length === 1 && !isAtomicBlock(newLines[0]) && (newLines[0].getAttribute("data-block") || "p") === "p" && !newLines[0].querySelector('.wn-lp-token[data-kind="mathblk"]');
+          const { range, root } = buildRangeAtCaretPos(refLine, lastCaretPos);
+          if (isSingleInline) {
+            if (root.childNodes.length === 1 && root.firstChild.nodeName === "BR") {
+              root.innerHTML = "";
+              range.selectNodeContents(root);
+              range.collapse(true);
+            }
+            const pre = document.createRange();
+            pre.selectNodeContents(root);
+            pre.setEnd(range.startContainer, range.startOffset);
+            const beforeLen = pre.toString().replace(/\u200B/g, "").length;
+            const frag = renderInlineTextToNodes(clean);
+            const insertedLen = (frag.textContent || "").replace(/\u200B/g, "").length;
+            range.insertNode(frag);
+            const totalLen = (root.textContent || "").replace(/\u200B/g, "").length;
+            const nextOffset = Math.min(totalLen, beforeLen + insertedLen);
+            lastInserted = refLine;
+            ensureTrailingEditableLine();
+            const curIdx = Array.prototype.indexOf.call(nb.children, refLine);
+            setLastCaret(curIdx, { lineIdx: curIdx, offset: nextOffset, atEnd: nextOffset >= totalLen });
+          } else {
+            const tailR = document.createRange();
+            tailR.selectNodeContents(root);
+            tailR.setStart(range.startContainer, range.startOffset);
+            const tailFrag = tailR.extractContents();
+            const hasHead = !!(root.textContent.replace(/\u200B/g, "") || root.querySelector("img, .wn-lp-token"));
+            const hasTail = !!(tailFrag.textContent.replace(/\u200B/g, "") || tailFrag.querySelector?.("*"));
+            if (!hasHead && hasTail) {
+              if (root.childNodes.length === 1 && root.firstChild.nodeName === "BR") root.innerHTML = "";
+              root.appendChild(tailFrag);
+              newLines.forEach((el) => refLine.before(el));
+              lastInserted = newLines[newLines.length - 1];
+              ensureTrailingEditableLine();
+              recordCaretLine(lastInserted, { atEnd: true });
+            } else if (hasHead && hasTail) {
+              let anchor = refLine;
+              newLines.forEach((el) => {
+                anchor.after(el);
+                anchor = el;
+              });
+              lastInserted = newLines[newLines.length - 1];
+              if (!isAtomicBlock(lastInserted) && (lastInserted.getAttribute("data-block") || "p") === "p" && !lastInserted.querySelector('.wn-lp-token[data-kind="mathblk"]')) {
+                const liTarget = lastInserted;
+                const beforeTailLen = (liTarget.textContent || "").replace(/\u200B/g, "").length;
+                liTarget.appendChild(tailFrag);
+                ensureTrailingEditableLine();
+                const liIdx = Array.prototype.indexOf.call(nb.children, lastInserted);
+                setLastCaret(liIdx, { lineIdx: liIdx, offset: beforeTailLen, atEnd: false });
+              } else {
+                const tailLine = createLineElement("");
+                tailLine.innerHTML = "";
+                tailLine.appendChild(tailFrag);
+                lastInserted.after(tailLine);
+                ensureTrailingEditableLine();
+                recordCaretLine(lastInserted, { atEnd: true });
+              }
+            } else {
+              if (!hasHead && !hasTail) {
+                const frag = document.createDocumentFragment();
+                newLines.forEach((el) => frag.appendChild(el));
+                refLine.replaceWith(frag);
+              } else {
+                let anchor = refLine;
+                newLines.forEach((el) => {
+                  anchor.after(el);
+                  anchor = el;
+                });
+              }
+              lastInserted = newLines[newLines.length - 1];
+              ensureTrailingEditableLine();
+              recordCaretLine(lastInserted, { atEnd: true });
+            }
+          }
+        }
+      } else {
+        newLines.forEach((el) => nb.appendChild(el));
+        lastInserted = newLines[newLines.length - 1];
+        ensureTrailingEditableLine();
+        recordCaretLine(lastInserted, { atEnd: true });
+      }
+      requestAnimationFrame(() => {
+        const wrap = nb.closest(".nb-wrap");
+        if (!wrap || !lastInserted) return;
+        const lr = lastInserted.getBoundingClientRect();
+        const wr = wrap.getBoundingClientRect();
+        if (lr.bottom > wr.bottom - 12) wrap.scrollTop += lr.bottom - wr.bottom + 24;
+        else if (lr.top < wr.top + 8) wrap.scrollTop -= wr.top - lr.top + 16;
+      });
+      persist(true);
+      return true;
+    };
   }
 
   // src/content/editor/mount-editor.js
@@ -10669,13 +15987,13 @@ ${clipMd}` : clipMd;
       handleTimestampLinkClick,
       insertPlainTextIntoControl,
       isSameVideoPageUrl,
-      moveTableColTo,
-      moveTableRowTo,
+      moveTableColTo: moveTableColTo2,
+      moveTableRowTo: moveTableRowTo2,
       openRichContextMenu,
       openTableHandleMenu,
       readRawClipboardPayload,
-      resize,
       saveNote,
+      setLineBlockType,
       showToast: showToast2,
       toggleInlineToken,
       updateSidebarList
@@ -10686,259 +16004,11 @@ ${clipMd}` : clipMd;
       let wrapRo = null;
       let isComposing = false;
       let awaitCompositionTrailingInput = false;
-      const isImeEvent = (e) => !!(isComposing || e?.isComposing || e?.keyCode === 229 || e?.key === "Process");
-      const selectAllEditorContents = () => {
-        clearAtomicSelections();
-        nb.querySelectorAll(".wn-lp-token.is-src").forEach(collapseTokenEl);
-        nb.querySelectorAll(".wn-line.is-active").forEach((l) => {
-          l.classList.remove("is-active");
-          syncBlockSourcePrefix(l, false);
-        });
-        nb.focus({ preventScroll: true });
-        const sAll = getShadowSelection2();
-        if (sAll) {
-          const rAll = document.createRange();
-          rAll.selectNodeContents(nb);
-          sAll.removeAllRanges();
-          sAll.addRange(rAll);
-        }
-      };
-      const wireCodeBlockCallbacks = (codeEl) => {
-        if (!codeEl || codeEl._wnWired) return;
-        codeEl._wnWired = true;
-        codeEl._wnOnChange = () => persist();
-        codeEl._wnExitAfter = () => focusEditableLineAfter(codeEl);
-        codeEl._wnExitBefore = () => focusEditableLineBefore(codeEl);
-        codeEl._wnSelectAllNote = () => selectAllEditorContents();
-        codeEl._wnDeleteToParagraph = () => {
-          pushHistory(true);
-          const pLine = createLineElement("");
-          pLine.classList.add("is-active");
-          codeEl.replaceWith(pLine);
-          nb.focus({ preventScroll: true });
-          placeCaretInside(pLine, false);
-          persist(true);
-        };
-        codeEl._wnMoveVertically = (dir) => {
-          moveAtomicBlockVertically(codeEl, dir);
-          codeEl._wnFocusInput?.();
-        };
-      };
-      const wireAllCodeBlocks = () => {
-        nb.querySelectorAll('.wn-code-block[data-block="code"]').forEach(wireCodeBlockCallbacks);
-      };
       let isPointerDragging = false;
       let syncLock = false;
-      let pendingCloseChars = null;
-      let lastHistCommitTs = 0;
-      function captureCaretPosition() {
-        const sel = getShadowSelection2();
-        if (!sel || sel.rangeCount === 0) {
-          return { lineIdx: Math.max(0, lastCaretLineIdx), offset: 0, atEnd: true };
-        }
-        const range = sel.getRangeAt(0);
-        const line = getLineOfNode(nb, range.startContainer);
-        if (!line) return { lineIdx: Math.max(0, lastCaretLineIdx), offset: 0, atEnd: true };
-        const lineIdx = Array.prototype.indexOf.call(nb.children, line);
-        const root = line.getAttribute("data-block") === "todo" ? line.querySelector(".wn-todo-text") || line : line;
-        try {
-          const sourcePrefix = line.querySelector(":scope > .wn-block-prefix");
-          if (sourcePrefix?.contains(range.startContainer)) {
-            return { lineIdx: Math.max(0, lineIdx), offset: 0, atEnd: false };
-          }
-          const pre = document.createRange();
-          pre.selectNodeContents(root);
-          if (sourcePrefix && root === line) pre.setStartAfter(sourcePrefix);
-          pre.setEnd(range.startContainer, range.startOffset);
-          const offset = pre.toString().replace(/\u200B/g, "").length;
-          return { lineIdx: Math.max(0, lineIdx), offset, atEnd: false };
-        } catch (_) {
-          return { lineIdx: Math.max(0, lineIdx), offset: 0, atEnd: true };
-        }
-      }
-      function restoreCaretPosition(caret) {
-        if (!nb.children.length) return;
-        const idx = Math.max(0, Math.min(caret?.lineIdx ?? nb.children.length - 1, nb.children.length - 1));
-        const line = nb.children[idx];
-        if (!line || isAtomicBlock(line)) {
-          const fallback = nb.lastElementChild;
-          if (fallback && !isAtomicBlock(fallback)) placeCaretInside(fallback, true);
-          return;
-        }
-        deactivateInactiveLines(nb, line);
-        line.classList.add("is-active");
-        recordCaretLine(line);
-        const root = line.getAttribute("data-block") === "todo" ? line.querySelector(".wn-todo-text") || line : line;
-        const sourcePrefix = line.querySelector(":scope > .wn-block-prefix");
-        if (!caret || caret.atEnd) {
-          placeCaretInside(root, true);
-          return;
-        }
-        const sel = getShadowSelection2();
-        if (!sel) return;
-        const target = Math.max(0, caret.offset || 0);
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-        let acc = 0;
-        let node;
-        while (node = walker.nextNode()) {
-          if (node.parentElement?.closest?.(".wn-block-prefix")) continue;
-          const txt = node.textContent || "";
-          let cleanLen = 0;
-          for (let i = 0; i < txt.length; i++) {
-            if (txt[i] !== "​") cleanLen++;
-          }
-          if (acc + cleanLen >= target) {
-            let need = target - acc;
-            let domOff = 0;
-            while (domOff < txt.length && need > 0) {
-              if (txt[domOff] !== "​") need--;
-              domOff++;
-            }
-            const r = document.createRange();
-            r.setStart(node, domOff);
-            r.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(r);
-            return;
-          }
-          acc += cleanLen;
-        }
-        if (sourcePrefix && root === line && target === 0) {
-          const r = document.createRange();
-          r.setStartAfter(sourcePrefix);
-          r.collapse(true);
-          sel.removeAllRanges();
-          sel.addRange(r);
-          return;
-        }
-        placeCaretInside(root, true);
-      }
-      const historyUndo = [{ md: note.content || "", caret: { lineIdx: 0, offset: 0, atEnd: true } }];
-      const historyRedo = [];
-      let histTimer = null;
-      let lastCaretLineIdx = -1;
-      let lastCaretPos = null;
-      function recordCaretLine(lineEl, opts = null) {
-        if (!lineEl || lineEl.parentNode !== nb) return;
-        const idx = Array.prototype.indexOf.call(nb.children, lineEl);
-        if (idx < 0) return;
-        deactivateInactiveLines(nb, lineEl);
-        lineEl.classList.add("is-active");
-        lastCaretLineIdx = idx;
-        syncBlockSourcePrefix(lineEl, true);
-        if (opts && typeof opts.offset === "number") {
-          lastCaretPos = { lineIdx: idx, offset: Math.max(0, opts.offset), atEnd: !!opts.atEnd };
-        } else {
-          lastCaretPos = { lineIdx: idx, offset: 0, atEnd: opts ? !!opts.atEnd : true };
-        }
-      }
-      function syncLastCaretFromSelection() {
-        const sel = getShadowSelection2();
-        if (!sel || sel.rangeCount === 0) return false;
-        const range = sel.getRangeAt(0);
-        if (!nb.contains(range.startContainer) && nb !== range.startContainer) return false;
-        const line = getLineOfNode(nb, range.startContainer);
-        if (!line || line.parentNode !== nb) return false;
-        const lineIdx = Array.prototype.indexOf.call(nb.children, line);
-        if (lineIdx < 0) return false;
-        lastCaretLineIdx = lineIdx;
-        if (isAtomicBlock(line)) {
-          lastCaretPos = { lineIdx, offset: 0, atEnd: true };
-          return true;
-        }
-        const root = line.getAttribute("data-block") === "todo" ? line.querySelector(".wn-todo-text") || line : line;
-        try {
-          const sourcePrefix = root === line ? line.querySelector(":scope > .wn-block-prefix") : null;
-          if (sourcePrefix?.contains(range.startContainer)) {
-            lastCaretPos = { lineIdx, offset: 0, atEnd: false };
-            return true;
-          }
-          const pre = document.createRange();
-          pre.selectNodeContents(root);
-          if (sourcePrefix) pre.setStartAfter(sourcePrefix);
-          pre.setEnd(range.startContainer, range.startOffset);
-          const offset = pre.toString().replace(/\u200B/g, "").length;
-          const totalLen = (root.textContent || "").replace(/\u200B/g, "").length - (sourcePrefix?.textContent.length || 0);
-          lastCaretPos = { lineIdx, offset, atEnd: offset >= totalLen };
-          return true;
-        } catch (_) {
-          lastCaretPos = { lineIdx, offset: 0, atEnd: true };
-          return true;
-        }
-      }
-      function buildRangeAtCaretPos(lineEl, caretPos) {
-        const root = lineEl.getAttribute("data-block") === "todo" ? lineEl.querySelector(".wn-todo-text") || lineEl : lineEl;
-        const sourcePrefix = root === lineEl ? lineEl.querySelector(":scope > .wn-block-prefix") : null;
-        const r = document.createRange();
-        if (!caretPos || caretPos.atEnd) {
-          r.selectNodeContents(root);
-          r.collapse(false);
-          return { range: r, root };
-        }
-        const target = Math.max(0, caretPos.offset || 0);
-        if (target === 0) {
-          if (sourcePrefix) r.setStartAfter(sourcePrefix);
-          else {
-            r.selectNodeContents(root);
-            r.collapse(true);
-          }
-          return { range: r, root };
-        }
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-        let acc = 0;
-        let node;
-        while (node = walker.nextNode()) {
-          if (node.parentElement?.closest?.(".wn-block-prefix")) continue;
-          const txt = node.textContent || "";
-          let cleanLen = 0;
-          for (let i = 0; i < txt.length; i++) {
-            if (txt[i] !== "​") cleanLen++;
-          }
-          if (acc + cleanLen >= target) {
-            const collapsedTok = node.parentElement?.closest?.(".wn-lp-token:not(.is-src)");
-            if (collapsedTok && root.contains(collapsedTok)) {
-              if (target <= acc) r.setStartBefore(collapsedTok);
-              else r.setStartAfter(collapsedTok);
-              r.collapse(true);
-              return { range: r, root };
-            }
-            let need = target - acc;
-            let domOff = 0;
-            while (domOff < txt.length && need > 0) {
-              if (txt[domOff] !== "​") need--;
-              domOff++;
-            }
-            r.setStart(node, domOff);
-            r.collapse(true);
-            return { range: r, root };
-          }
-          acc += cleanLen;
-        }
-        r.selectNodeContents(root);
-        r.collapse(false);
-        return { range: r, root };
-      }
-      function pushHistory(immediate = false) {
-        const md = serializeEditorToMarkdown(nb);
-        const caret = captureCaretPosition();
-        const commit = () => {
-          const top = historyUndo[historyUndo.length - 1];
-          if (!top || top.md !== md) {
-            historyUndo.push({ md, caret });
-            if (historyUndo.length > 80) historyUndo.shift();
-            historyRedo.length = 0;
-            lastHistCommitTs = Date.now();
-          }
-        };
-        if (immediate) {
-          clearTimeout(histTimer);
-          commit();
-        } else {
-          clearTimeout(histTimer);
-          if (Date.now() - lastHistCommitTs > 700) commit();
-          else histTimer = setTimeout(commit, 180);
-        }
-      }
+      let findApi = null;
+      const isImeEvent = (e) => !(e?.ctrlKey || e?.metaKey) && !!(isComposing || e?.isComposing || e?.keyCode === 229 || e?.key === "Process");
+      const allSel = createAllNoteSelectionState(nb, getShadowSelection2);
       function ensureTrailingEditableLine() {
         const last = nb.lastElementChild;
         if (!last || isAtomicBlock(last)) {
@@ -10949,8 +16019,105 @@ ${clipMd}` : clipMd;
         return last;
       }
       function clearAtomicSelections() {
-        nb.querySelectorAll(".wn-img-item.is-selected, .wn-img-block.is-selected, .wn-table-block.is-selected, .wn-code-block.is-selected").forEach((b) => b.classList.remove("is-selected"));
+        nb.querySelectorAll('.wn-img-item.is-selected, .wn-img-block.is-selected, .wn-table-block.is-selected, .wn-code-block.is-selected, .wn-line[data-block="hr"].is-selected').forEach((b) => b.classList.remove("is-selected"));
       }
+      function selectAllEditorContents() {
+        clearAtomicSelections();
+        nb.querySelectorAll(".wn-lp-token.is-src").forEach(collapseTokenEl);
+        nb.querySelectorAll(".wn-line.is-active").forEach((l) => {
+          l.classList.remove("is-active");
+          syncBlockSourcePrefix(l, false);
+        });
+        nb.focus({ preventScroll: true });
+        allSel.activate();
+      }
+      function cleanupZombieTokens(root = nb) {
+        if (!root) return false;
+        let fixed = false;
+        root.querySelectorAll(".wn-lp-token.is-src").forEach((tok) => {
+          if (!tok.querySelector(".wn-tok-body")) {
+            const line = getLineOfNode(nb, tok);
+            const prev = tok.previousSibling;
+            const next = tok.nextSibling;
+            tok.remove();
+            fixed = true;
+            if (line && !getLineText(line) && !line.querySelector("img, .wn-lp-token")) {
+              line.innerHTML = "<br>";
+              placeCaretInside(line, false);
+            } else if (prev && prev.nodeType === 3) {
+              const sel = getShadowSelection2();
+              if (sel) {
+                const nr = document.createRange();
+                nr.setStart(prev, prev.textContent.length);
+                nr.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(nr);
+              }
+            } else if (next && next.nodeType === 3) {
+              const sel = getShadowSelection2();
+              if (sel) {
+                const nr = document.createRange();
+                nr.setStart(next, 0);
+                nr.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(nr);
+              }
+            }
+          }
+        });
+        return fixed;
+      }
+      const wireAllCodeBlocks = () => {
+        nb.querySelectorAll('.wn-code-block[data-block="code"]').forEach(wireCodeBlockCallbacks);
+      };
+      const caretHistory = createEditorCaretHistory({
+        nb,
+        note,
+        allSel,
+        getShadowSelection: getShadowSelection2,
+        ensureTrailingEditableLine,
+        wireAllCodeBlocks,
+        cleanupZombieTokens,
+        saveNote,
+        updateSidebarList
+      });
+      const {
+        captureCaretPosition,
+        restoreCaretPosition,
+        recordCaretLine,
+        syncLastCaretFromSelection,
+        buildRangeAtCaretPos,
+        pushHistory,
+        undoNote,
+        redoNote,
+        persist,
+        getLastCaretLineIdx,
+        getLastCaretPos,
+        setLastCaret
+      } = caretHistory;
+      const clearAllNoteCtx = { pushHistory, persist, ensureTrailingEditableLine, syncLastCaretFromSelection };
+      const deleteNonCollapsedSelectionSafely2 = (range, opts) => deleteNonCollapsedSelectionSafely(nb, range, {
+        pushHistory,
+        persist,
+        getShadowSelection: getShadowSelection2,
+        ensureTrailingEditableLine,
+        syncLastCaretFromSelection
+      }, opts);
+      const clipboardCopy = createClipboardCopyController({
+        noteEl,
+        nb,
+        st,
+        allSel,
+        clearAllNoteCtx,
+        getShadowSelection: getShadowSelection2,
+        fetchImageAsCompressedDataUrl,
+        showToast: showToast2,
+        pushHistory,
+        persist,
+        ensureTrailingEditableLine,
+        deleteNonCollapsedSelectionSafely: deleteNonCollapsedSelectionSafely2
+      });
+      const { copyImageBlockToClipboard, copyTableBlockToClipboard, bindCopyCutListeners } = clipboardCopy;
       function selectWholeTableBlock(tblBlock) {
         if (!tblBlock) return;
         const activeInTbl = st.shadow?.activeElement;
@@ -10992,6 +16159,7 @@ ${clipMd}` : clipMd;
         if (dir < 0) sib.before(blockEl);
         else sib.after(blockEl);
         ensureTrailingEditableLine();
+        renumberOrderedLists(nb);
         if (blockEl.getAttribute("data-block") === "table") {
           requestAnimationFrame(() => syncTableHandles(blockEl));
         }
@@ -10999,7 +16167,17 @@ ${clipMd}` : clipMd;
           recordCaretLine(blockEl);
           keepActiveCell.focus({ preventScroll: true });
         } else if (keepSelected) {
-          selectWholeTableBlock(blockEl);
+          if (blockEl.getAttribute("data-block") === "table") selectWholeTableBlock(blockEl);
+          else {
+            clearAtomicSelections();
+            try {
+              getShadowSelection2()?.removeAllRanges();
+            } catch (_) {
+            }
+            (keepSelected?.nodeType === 1 ? keepSelected : blockEl).classList.add("is-selected");
+            recordCaretLine(blockEl, { atEnd: true });
+            nb.focus({ preventScroll: true });
+          }
         }
         persist(true);
         return true;
@@ -11036,96 +16214,26 @@ ${clipMd}` : clipMd;
         placeCaretInside(target, true);
         return prev;
       }
-      function restoreFromMarkdown(entry) {
-        const md = typeof entry === "string" ? entry : entry?.md || "";
-        const caret = typeof entry === "object" ? entry?.caret : null;
-        nb.innerHTML = "";
-        const blocks = md ? createBlockElementsFromMarkdown(md) : [createLineElement("")];
-        if (blocks.length === 0) nb.appendChild(createLineElement(""));
-        else blocks.forEach((el) => nb.appendChild(el));
-        ensureTrailingEditableLine();
-        wireAllCodeBlocks();
-        renumberOrderedLists(nb);
-        note.content = md;
-        saveNote(note);
-        updateSidebarList();
-        cleanupZombieTokens(nb);
-        restoreCaretPosition(caret);
-      }
-      function undoNote() {
-        clearTimeout(histTimer);
-        const cur = serializeEditorToMarkdown(nb);
-        const top = historyUndo[historyUndo.length - 1];
-        if (!top || top.md !== cur) {
-          historyUndo.push({ md: cur, caret: captureCaretPosition() });
-        }
-        if (historyUndo.length <= 1) return false;
-        const popped = historyUndo.pop();
-        historyRedo.push(popped);
-        restoreFromMarkdown(historyUndo[historyUndo.length - 1]);
-        return true;
-      }
-      function redoNote() {
-        if (historyRedo.length === 0) return false;
-        const next = historyRedo.pop();
-        historyUndo.push(next);
-        restoreFromMarkdown(next);
-        return true;
-      }
-      function persist(immediateHist = false) {
-        wireAllCodeBlocks();
-        const md = serializeEditorToMarkdown(nb);
-        note.content = md;
-        saveNote(note);
-        updateSidebarList();
-        pushHistory(immediateHist);
-      }
-      function normalizeStandaloneImages(rawMd) {
-        const lines = String(rawMd || "").split("\n");
-        const out = [];
-        let activeFence = null;
-        let prevWasBlank = false;
-        for (const line of lines) {
-          if (activeFence) {
-            out.push(line);
-            if (isFenceClose(line, activeFence.char, activeFence.len)) {
-              activeFence = null;
-              prevWasBlank = false;
-            }
-            continue;
-          }
-          const open = matchFenceOpen(line);
-          if (open) {
-            activeFence = open;
-            out.push(line);
-            prevWasBlank = false;
-            continue;
-          }
-          const trimmed = line.trim();
-          if (!trimmed) {
-            if (!prevWasBlank) out.push("");
-            prevWasBlank = true;
-            continue;
-          }
-          prevWasBlank = false;
-          if (parseImageRowLine(trimmed) || !trimmed.includes("![")) {
-            out.push(line);
-            continue;
-          }
-          const splitLines = trimmed.replace(/(!\[[^\]]*\]\((?:https?:\/\/|data:image\/|blob:|wn-asset:\/\/)[^)\s]+\))/g, "\n$1\n").split("\n");
-          for (const s of splitLines) {
-            if (!s) {
-              if (!prevWasBlank) out.push("");
-              prevWasBlank = true;
-            } else {
-              out.push(s);
-              prevWasBlank = false;
-            }
-          }
-        }
-        while (out.length > 0 && out[0] === "") out.shift();
-        while (out.length > 0 && out[out.length - 1] === "") out.pop();
-        return out.join("\n");
+      function wireCodeBlockCallbacks(codeEl) {
+        if (!codeEl || codeEl._wnWired) return;
+        codeEl._wnWired = true;
+        codeEl._wnOnChange = () => persist();
+        codeEl._wnExitAfter = () => focusEditableLineAfter(codeEl);
+        codeEl._wnExitBefore = () => focusEditableLineBefore(codeEl);
+        codeEl._wnSelectAllNote = () => selectAllEditorContents();
+        codeEl._wnDeleteToParagraph = () => {
+          pushHistory(true);
+          const pLine = createLineElement("");
+          pLine.classList.add("is-active");
+          codeEl.replaceWith(pLine);
+          nb.focus({ preventScroll: true });
+          placeCaretInside(pLine, false);
+          persist(true);
+        };
+        codeEl._wnMoveVertically = (dir) => {
+          moveAtomicBlockVertically(codeEl, dir);
+          codeEl._wnFocusInput?.();
+        };
       }
       function populateFromMarkdown(md) {
         nb.innerHTML = "";
@@ -11144,7 +16252,7 @@ ${clipMd}` : clipMd;
         renumberOrderedLists(nb);
       }
       function updateActiveLineAndTokens() {
-        if (syncLock || isComposing || isPointerDragging) return;
+        if (syncLock || isComposing || isPointerDragging || allSel.syncOnSelectionChange()) return;
         const sel = getShadowSelection2();
         if (!sel || sel.rangeCount === 0) {
           deactivateInactiveLines(nb);
@@ -11183,317 +16291,6 @@ ${clipMd}` : clipMd;
           });
         } finally {
           syncLock = false;
-        }
-      }
-      function handleBlockAndInlineTriggers(inputEvent) {
-        const sel = getShadowSelection2();
-        if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return;
-        const range = sel.getRangeAt(0);
-        const line = getLineOfNode(nb, range.startContainer);
-        if (!line) return;
-        deactivateInactiveLines(nb, line);
-        line.classList.add("is-active");
-        if (!syncLastCaretFromSelection()) recordCaretLine(line);
-        const rangeNode = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
-        const eventTarget = inputEvent?.target;
-        if (syncOrApplyBlockPrefix(line, eventTarget, rangeNode, syncBlockSourcePrefix)) return;
-        const activeTok = eventTarget?.closest?.(".wn-lp-token.is-src") || rangeNode?.closest?.(".wn-lp-token.is-src");
-        if (activeTok) {
-          const kind = activeTok.getAttribute("data-kind");
-          const spec = kind ? TOKEN_SPEC[kind] : null;
-          const body = activeTok.querySelector(".wn-tok-body");
-          if (spec && body) {
-            if (handleInlineDelimiterEdit(activeTok, eventTarget, rangeNode, spec, { getShadowSelection: getShadowSelection2, persist })) return;
-            const inner = body.textContent.replace(/\u200B/g, "");
-            if (kind === "math" && (inner === "￥" || inner === "$")) {
-              activeTok.setAttribute("data-kind", "mathblk");
-              activeTok.setAttribute("data-md", "$$$$");
-              const dOpen = activeTok.querySelector(".wn-d-open");
-              const dClose = activeTok.querySelector(".wn-d-close");
-              if (dOpen) dOpen.textContent = "$$";
-              if (dClose) dClose.textContent = "$$";
-              body.textContent = "​";
-              syncMathBlockLivePreview(activeTok);
-              placeCaretInside(body, true);
-              return;
-            }
-            if ((kind === "math" || kind === "mathblk") && inner.length > 1 && inner.endsWith("￥") && !inner.endsWith("\\￥")) {
-              const cleanInner = inner.slice(0, -1);
-              body.textContent = cleanInner;
-              activeTok.setAttribute("data-md", spec.open + cleanInner + spec.close);
-              exitActiveToken(activeTok, nb, () => persist(true));
-              return;
-            }
-            activeTok.setAttribute("data-md", spec.open + inner + spec.close);
-            if (kind === "mathblk") syncMathBlockLivePreview(activeTok);
-          }
-          return;
-        }
-        normalizeAdjacentTextNodes(line);
-        const rNow = sel.getRangeAt(0);
-        const node = rNow.startContainer;
-        if (node.nodeType !== 3) return;
-        const offset = rNow.startOffset;
-        const textBefore = node.textContent.slice(0, offset).replace(/\u00A0/g, " ").replace(/\u200B/g, "");
-        const curBlock = line.getAttribute("data-block") || "p";
-        const atContentStart = node === getFirstEditableContentNode(line);
-        if (curBlock === "ul" && atContentStart) {
-          const todoM = textBefore.match(/^\[([ xX]?)\] $/);
-          if (todoM) {
-            const rest = node.textContent.slice(offset);
-            const checkedMark = todoM[1] && todoM[1].toLowerCase() === "x" ? "x" : " ";
-            const todoEl = createLineElement(`- [${checkedMark}] ${rest}`);
-            todoEl.classList.add("is-active");
-            line.replaceWith(todoEl);
-            recordCaretLine(todoEl, { offset: 0, atEnd: false });
-            placeCaretInside(todoEl.querySelector(".wn-todo-text"), false);
-            pushHistory(true);
-            return;
-          }
-        }
-        const listShortcut = atContentStart ? parseListShortcut(textBefore) : null;
-        if (listShortcut && ["p", "ul", "ol"].includes(curBlock)) {
-          const rest = node.textContent.slice(offset);
-          const { block: targetBlock, num } = listShortcut;
-          line.setAttribute("data-block", targetBlock);
-          if (curBlock === "p") {
-            line.setAttribute("data-indent", "0");
-            line.style.setProperty("--indent", "0");
-          }
-          if (targetBlock === "ol") line.setAttribute("data-ol-num", num);
-          else line.removeAttribute("data-ol-num");
-          syncBlockSourcePrefix(line, false);
-          const hasSiblingContent = Array.from(line.childNodes).some((child) => {
-            if (child === node) return false;
-            if (child.nodeType === 3) return child.textContent.replace(/\u200B/g, "").length > 0;
-            return child.nodeType === 1 && child.tagName !== "BR";
-          });
-          if (!rest && !hasSiblingContent) {
-            line.innerHTML = "<br>";
-            placeCaretInside(line, false);
-          } else {
-            node.textContent = rest;
-            const nr = document.createRange();
-            nr.setStart(node, 0);
-            nr.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(nr);
-          }
-          recordCaretLine(line, { offset: 0, atEnd: false });
-          pushHistory(true);
-          return;
-        }
-        if (curBlock === "p" && atContentStart) {
-          const rest = node.textContent.slice(offset);
-          let newBlock = null, olNum = null, todoChecked = " ";
-          const codeTrig = textBefore.endsWith(" ") || textBefore.endsWith("　") ? matchFenceOpen(textBefore.slice(0, -1)) : null;
-          if (codeTrig) {
-            const codeEl = createCodeBlockElement({ lang: codeTrig.lang, code: "", autoFocus: true });
-            line.replaceWith(codeEl);
-            wireCodeBlockCallbacks(codeEl);
-            ensureTrailingEditableLine();
-            pushHistory(true);
-            persist(true);
-            return;
-          }
-          const hTrig = textBefore.match(/^(#{1,6}) $/);
-          if (hTrig) newBlock = `h${hTrig[1].length}`;
-          else if (textBefore === "---") {
-            const hrEl = createLineElement("---");
-            const nextP = createLineElement("");
-            line.replaceWith(hrEl);
-            hrEl.after(nextP);
-            placeCaretInside(nextP, false);
-            pushHistory(true);
-            return;
-          } else if (/^> $/.test(textBefore)) newBlock = "quote";
-          else {
-            const todoM = textBefore.match(/^(?:- )?\[([ xX]?)\] $/);
-            if (todoM) {
-              newBlock = "todo";
-              todoChecked = todoM[1] && todoM[1].toLowerCase() === "x" ? "x" : " ";
-            }
-          }
-          if (newBlock) {
-            if (newBlock === "todo") {
-              const todoEl = createLineElement(`- [${todoChecked}] ${rest}`);
-              todoEl.classList.add("is-active");
-              line.replaceWith(todoEl);
-              placeCaretInside(todoEl.querySelector(".wn-todo-text"), false);
-            } else {
-              line.setAttribute("data-block", newBlock);
-              if (newBlock === "ul" || newBlock === "ol") {
-                line.setAttribute("data-indent", "0");
-                line.style.setProperty("--indent", "0");
-              }
-              if (olNum) line.setAttribute("data-ol-num", olNum);
-              if (/^h[1-6]$/.test(newBlock)) {
-                if (!rest && line.childNodes.length === 1) {
-                  const bodyNode = document.createTextNode("​");
-                  node.replaceWith(bodyNode);
-                  line.appendChild(document.createElement("br"));
-                  syncBlockSourcePrefix(line, true);
-                  const nr = document.createRange();
-                  nr.setStart(bodyNode, 1);
-                  nr.collapse(true);
-                  sel.removeAllRanges();
-                  sel.addRange(nr);
-                } else {
-                  node.textContent = rest;
-                  syncBlockSourcePrefix(line, true);
-                  const nr = document.createRange();
-                  nr.setStart(node, 0);
-                  nr.collapse(true);
-                  sel.removeAllRanges();
-                  sel.addRange(nr);
-                }
-              } else {
-                node.textContent = rest;
-                if (!rest && line.childNodes.length === 1) {
-                  line.innerHTML = "<br>";
-                  placeCaretInside(line, false);
-                } else {
-                  const nr = document.createRange();
-                  nr.setStart(node, 0);
-                  nr.collapse(true);
-                  sel.removeAllRanges();
-                  sel.addRange(nr);
-                }
-              }
-            }
-            pushHistory(true);
-            return;
-          }
-        }
-        const tail = node.textContent.slice(offset);
-        const pairTriggers = [
-          { pat: /\*\*[ \u3000]$/, kind: "bold", len: 3 },
-          { pat: /(?:\$\$|￥￥)[ \u3000]$/, kind: "mathblk", len: 3 },
-          { pat: /~~[ \u3000]$/, kind: "strike", len: 3 },
-          { pat: /==[ \u3000]$/, kind: "highlight", len: 3 },
-          { pat: /%%[ \u3000]$/, kind: "comment", len: 3 },
-          { pat: /`[ \u3000]$/, kind: "code", len: 2 },
-          { pat: /(?:^|[^$￥])[$￥][ \u3000]$/, kind: "math", len: 2 },
-          { pat: /(?:^|[^*])\*[ \u3000]$/, kind: "italic", len: 2 }
-        ];
-        for (const trig of pairTriggers) {
-          if (trig.pat.test(textBefore)) {
-            const beforeSpace = textBefore.slice(0, textBefore.length - 1);
-            const alreadyComplete = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\$\$[^$\n]+\$\$|\$[^$\n]+\$|~~[^~\n]+~~|==[^=\n]+==)$/.test(beforeSpace);
-            if (alreadyComplete) break;
-            const headBefore = textBefore.slice(0, textBefore.length - trig.len);
-            const tok = createActiveEditableToken(trig.kind, "");
-            const frag = document.createDocumentFragment();
-            if (headBefore) frag.appendChild(document.createTextNode(headBefore));
-            frag.appendChild(tok);
-            if (tail) frag.appendChild(document.createTextNode(tail));
-            node.parentNode.replaceChild(frag, node);
-            placeCaretInside(tok.querySelector(".wn-tok-body"), true);
-            return;
-          }
-        }
-        const re = /(\$\$[^$\n]+\$\$|\$[^$\n]+\$|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|==[^=\n]+==|`[^`\n]+`|%%[^%\n]+%%|(?:^|[^*])\*[^*\n]+\*)$/;
-        const m = textBefore.match(re);
-        if (m) {
-          let tokStr = m[1];
-          let startIdx = textBefore.length - tokStr.length;
-          if (tokStr.length > 1 && !"*$~=`%[".includes(tokStr[0])) {
-            tokStr = tokStr.slice(1);
-            startIdx += 1;
-          }
-          const head = node.textContent.slice(0, startIdx);
-          const frag = document.createDocumentFragment();
-          if (head) frag.appendChild(document.createTextNode(head));
-          const tokEl = createRenderedToken(tokStr);
-          frag.appendChild(tokEl);
-          const exitNode = document.createTextNode("​" + tail);
-          frag.appendChild(exitNode);
-          node.parentNode.replaceChild(frag, node);
-          const nr = document.createRange();
-          nr.setStart(exitNode, 1);
-          nr.collapse(true);
-          sel.removeAllRanges();
-          sel.addRange(nr);
-        }
-      }
-      async function copyImageBlockToClipboard(imgTarget) {
-        const item = imgTarget?.classList?.contains("wn-img-item") ? imgTarget : imgTarget?.querySelector?.(".wn-img-item") || imgTarget;
-        const src = item?.getAttribute("data-src") || item?.querySelector("img")?.src || "";
-        if (!src) return;
-        const md = item?.classList?.contains("wn-img-item") ? serializeImageItemMarkdown(item, true) : `![${item.getAttribute("data-width") ? (item.getAttribute("data-alt") || "image") + "|" + item.getAttribute("data-width") : item.getAttribute("data-alt") || "image"}](${src})`;
-        try {
-          const dataUrl = isAssetUri(src) ? await resolveAssetToDataUrl(src) : src.startsWith("data:image/") ? src : await fetchImageAsCompressedDataUrl(src);
-          const pngBlob = await new Promise((resolve, reject) => {
-            const im = new Image();
-            im.crossOrigin = "anonymous";
-            im.onload = () => {
-              let c = null;
-              try {
-                c = document.createElement("canvas");
-                c.width = im.naturalWidth || im.width || 1;
-                c.height = im.naturalHeight || im.height || 1;
-                c.getContext("2d").drawImage(im, 0, 0);
-                c.toBlob((b) => {
-                  if (c) {
-                    c.width = 0;
-                    c.height = 0;
-                  }
-                  if (b) resolve(b);
-                  else reject(new Error("toBlob failed"));
-                }, "image/png");
-              } catch (err) {
-                if (c) {
-                  c.width = 0;
-                  c.height = 0;
-                }
-                reject(err);
-              }
-            };
-            im.onerror = reject;
-            im.src = dataUrl;
-          });
-          if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
-            await navigator.clipboard.write([
-              new ClipboardItem({
-                "image/png": pngBlob,
-                "text/plain": new Blob([md], { type: "text/plain" })
-              })
-            ]);
-            showToast2(t2("editor.copyImg"));
-            return;
-          }
-        } catch (_) {
-        }
-        try {
-          await navigator.clipboard.writeText(md);
-          showToast2(t2("editor.copyImgLink"));
-        } catch (_) {
-          showToast2(t2("editor.copyImgFail"));
-        }
-      }
-      async function copyTableBlockToClipboard(tblBlock, { silent = false } = {}) {
-        if (!tblBlock) return;
-        const md = serializeTableBlockToMarkdown(tblBlock);
-        const html = serializeTableBlockToHtml(tblBlock);
-        try {
-          if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
-            await navigator.clipboard.write([
-              new ClipboardItem({
-                "text/plain": new Blob([md], { type: "text/plain" }),
-                "text/html": new Blob([html], { type: "text/html" })
-              })
-            ]);
-          } else {
-            await navigator.clipboard.writeText(md);
-          }
-          if (!silent) showToast2(t2("editor.copyTable"));
-        } catch (_) {
-          try {
-            await navigator.clipboard.writeText(md);
-            if (!silent) showToast2(t2("editor.copyTableMd"));
-          } catch (__) {
-            showToast2(t2("editor.copyTableFail"));
-          }
         }
       }
       function makeEditableTableCell(tagName, align = "left", mdVal = "") {
@@ -11543,133 +16340,70 @@ ${clipMd}` : clipMd;
         requestAnimationFrame(() => syncTableHandles(tblBlock));
         focusTableCell(newTh, true);
       }
-      const serializeSelectionToMarkdown2 = (range) => serializeSelectionToMarkdown(nb, range);
-      nb.addEventListener("copy", (e) => {
-        e.stopPropagation();
-        if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
-        const activeCell = e.target?.closest ? e.target.closest(".wn-tbl th, .wn-tbl td") : null;
-        const sel = getShadowSelection2();
-        const range = sel && sel.rangeCount > 0 && !sel.isCollapsed && nb.contains(sel.getRangeAt(0).commonAncestorContainer) ? sel.getRangeAt(0) : null;
-        if (activeCell && range && activeCell.contains(range.commonAncestorContainer)) {
-          const txt = range.toString().replace(/\u200B/g, "");
-          if (txt) {
-            e.preventDefault();
-            e.clipboardData?.setData("text/plain", txt);
-          }
-          return;
-        }
-        const selImg = nb.querySelector(".wn-img-item.is-selected") || nb.querySelector(".wn-img-block.is-selected");
-        if (!range && selImg) {
-          e.preventDefault();
-          const targetItem = selImg.classList.contains("wn-img-item") ? selImg : selImg.querySelector(".wn-img-item") || selImg;
-          const md = targetItem.classList.contains("wn-img-item") ? serializeImageItemMarkdown(targetItem, true) : serializeLineToMarkdown(selImg);
-          const src = targetItem.getAttribute("data-src") || "";
-          if (e.clipboardData) {
-            e.clipboardData.setData("text/plain", md);
-            if (src) e.clipboardData.setData("text/html", `<img src="${src}">`);
-          }
-          copyImageBlockToClipboard(targetItem);
-          return;
-        }
-        const selTbl = nb.querySelector(".wn-table-block.is-selected");
-        if (!range && selTbl) {
-          e.preventDefault();
-          const md = serializeTableBlockToMarkdown(selTbl);
-          const html = serializeTableBlockToHtml(selTbl);
-          if (e.clipboardData) {
-            e.clipboardData.setData("text/plain", md);
-            e.clipboardData.setData("text/html", html);
-          }
-          copyTableBlockToClipboard(selTbl, { silent: true });
-          showToast2(t2("editor.copyTable"));
-          return;
-        }
-        if (range) {
-          const md = serializeSelectionToMarkdown2(range);
-          if (md) {
-            e.preventDefault();
-            e.clipboardData?.setData("text/plain", md);
-          }
-        }
+      const handleBlockAndInlineTriggers = createInputTriggerHandler({
+        nb,
+        getShadowSelection: getShadowSelection2,
+        recordCaretLine,
+        syncLastCaretFromSelection,
+        pushHistory,
+        persist,
+        ensureTrailingEditableLine,
+        wireCodeBlockCallbacks
       });
-      nb.addEventListener("cut", (e) => {
-        e.stopPropagation();
-        if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
-        const activeCell = e.target?.closest ? e.target.closest(".wn-tbl th, .wn-tbl td") : null;
-        const sel = getShadowSelection2();
-        const range = sel && sel.rangeCount > 0 && !sel.isCollapsed && nb.contains(sel.getRangeAt(0).commonAncestorContainer) ? sel.getRangeAt(0) : null;
-        if (activeCell && range && activeCell.contains(range.commonAncestorContainer)) {
-          const txt = range.toString().replace(/\u200B/g, "");
-          if (txt) {
-            e.preventDefault();
-            pushHistory(true);
-            e.clipboardData?.setData("text/plain", txt);
-            range.deleteContents();
-            if (!activeCell.textContent.replace(/\u200B/g, "")) activeCell.innerHTML = "<br>";
-            activeCell.dataset.md = activeCell.textContent.replace(/\u200B/g, "").trim();
-            persist(true);
-          }
-          return;
-        }
-        const selImg = nb.querySelector(".wn-img-item.is-selected") || nb.querySelector(".wn-img-block.is-selected");
-        if (!range && selImg) {
-          e.preventDefault();
-          pushHistory(true);
-          const targetItem = selImg.classList.contains("wn-img-item") ? selImg : selImg.querySelector(".wn-img-item") || selImg;
-          const parentBlock = targetItem.closest(".wn-img-block") || selImg;
-          const md = targetItem.classList.contains("wn-img-item") ? serializeImageItemMarkdown(targetItem, true) : serializeLineToMarkdown(selImg);
-          if (e.clipboardData) e.clipboardData.setData("text/plain", md);
-          copyImageBlockToClipboard(targetItem);
-          const nextFocus = parentBlock.nextElementSibling || parentBlock.previousElementSibling;
-          if (targetItem.classList.contains("wn-img-item")) {
-            targetItem.remove();
-            syncImageBlockLayout(parentBlock);
-          } else {
-            selImg.remove();
-          }
-          if (!nb.firstElementChild) nb.appendChild(createLineElement(""));
-          if (!parentBlock.isConnected && nextFocus && !isAtomicBlock(nextFocus)) placeCaretInside(nextFocus, false);
-          persist(true);
-          return;
-        }
-        const selTbl = nb.querySelector(".wn-table-block.is-selected");
-        if (!range && selTbl) {
-          e.preventDefault();
-          pushHistory(true);
-          const md = serializeTableBlockToMarkdown(selTbl);
-          const html = serializeTableBlockToHtml(selTbl);
-          if (e.clipboardData) {
-            e.clipboardData.setData("text/plain", md);
-            e.clipboardData.setData("text/html", html);
-          }
-          copyTableBlockToClipboard(selTbl, { silent: true });
-          const nextFocus = selTbl.nextElementSibling || selTbl.previousElementSibling;
-          selTbl.remove();
-          const fallback = ensureTrailingEditableLine();
-          const targetEl = nextFocus && nextFocus.parentNode === nb && !isAtomicBlock(nextFocus) ? nextFocus : fallback;
-          if (targetEl && !isAtomicBlock(targetEl)) placeCaretInside(targetEl, false);
-          persist(true);
-          showToast2(t2("editor.cutTable"));
-          return;
-        }
-        if (range) {
-          const md = serializeSelectionToMarkdown2(range);
-          if (md) {
-            e.preventDefault();
-            e.clipboardData?.setData("text/plain", md);
-            if (selectionTouchesUneditableOrMultiLine(nb, range)) {
-              deleteNonCollapsedSelectionSafely2(range);
-            } else {
-              pushHistory(true);
-              range.deleteContents();
-              ensureTrailingEditableLine();
-              persist(true);
-            }
-          }
-        }
+      const { consumePendingCloseChar, handleShortcutsAndTokenKeydown } = createShortcutsAndTokenKeydownHandler({
+        nb,
+        allSel,
+        clearAllNoteCtx,
+        getShadowSelection: getShadowSelection2,
+        getFindApi: () => findApi,
+        selectAllEditorContents,
+        clearSelectionInEditor,
+        toggleInlineToken,
+        setLineBlockType,
+        pushHistory,
+        persist,
+        ensureTrailingEditableLine,
+        recordCaretLine,
+        syncLastCaretFromSelection,
+        captureCaretPosition,
+        restoreCaretPosition,
+        cleanupZombieTokens,
+        deleteNonCollapsedSelectionSafely: deleteNonCollapsedSelectionSafely2
       });
+      const { handleCollapsedDeleteKeydown, runNativeOrManualDelete } = createDeleteKeyHandler({
+        nb,
+        getShadowSelection: getShadowSelection2,
+        pushHistory,
+        persist,
+        clearAtomicSelections,
+        cleanupZombieTokens,
+        handleBlockAndInlineTriggers
+      });
+      const applyPastePayloadToEditor = createPasteHandler({
+        nb,
+        st,
+        allSel,
+        clearAllNoteCtx,
+        getShadowSelection: getShadowSelection2,
+        compressImageBlob,
+        extractMarkdownFromClipboardHtml,
+        fetchImageAsCompressedDataUrl,
+        showToast: showToast2,
+        pushHistory,
+        persist,
+        ensureTrailingEditableLine,
+        clearAtomicSelections,
+        recordCaretLine,
+        syncLastCaretFromSelection,
+        focusTableCell,
+        focusEditableLineAfter,
+        deleteNonCollapsedSelectionSafely: deleteNonCollapsedSelectionSafely2,
+        handleBlockAndInlineTriggers
+      });
+      noteEl._wnSelectAll = () => selectAllEditorContents();
+      noteEl._wnIsAllSelected = () => allSel.isActive();
+      bindCopyCutListeners();
       const nbWrap = nb.closest(".nb-wrap");
-      let findApi = null;
       if (nbWrap) {
         const syncScrollPad = () => {
           const h = nbWrap.clientHeight;
@@ -11694,6 +16428,10 @@ ${clipMd}` : clipMd;
           }
         }, { passive: true });
         nbWrap.addEventListener("mousedown", (e) => {
+          if (e.button !== 0) {
+            if (e.button === 2 && allSel.isActive()) e.preventDefault();
+            return;
+          }
           const wr = nbWrap.getBoundingClientRect();
           if (e.clientX >= wr.left + nbWrap.clientWidth) return;
           if (e.target !== nbWrap && e.target !== nb) return;
@@ -11712,465 +16450,15 @@ ${clipMd}` : clipMd;
           }
         });
       }
-      function getMeaningfulBoundaryChild(root, fromEnd = false) {
-        if (!root) return null;
-        let cur = fromEnd ? root.lastChild : root.firstChild;
-        while (cur) {
-          if (cur.nodeType === 3) {
-            if (cur.textContent.replace(/\u200B/g, "").length > 0) return cur;
-          } else if (cur.nodeType === 1) {
-            if (cur.tagName !== "BR") return cur;
-          }
-          cur = fromEnd ? cur.previousSibling : cur.nextSibling;
-        }
-        return null;
-      }
-      function cleanupZombieTokens(root = nb) {
-        if (!root) return false;
-        let fixed = false;
-        root.querySelectorAll(".wn-lp-token.is-src").forEach((tok) => {
-          if (!tok.querySelector(".wn-tok-body")) {
-            const line = getLineOfNode(nb, tok);
-            const prev = tok.previousSibling;
-            const next = tok.nextSibling;
-            tok.remove();
-            fixed = true;
-            if (line && !getLineText(line) && !line.querySelector("img, .wn-lp-token")) {
-              line.innerHTML = "<br>";
-              placeCaretInside(line, false);
-            } else if (prev && prev.nodeType === 3) {
-              const sel = getShadowSelection2();
-              if (sel) {
-                const nr = document.createRange();
-                nr.setStart(prev, prev.textContent.length);
-                nr.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nr);
-              }
-            } else if (next && next.nodeType === 3) {
-              const sel = getShadowSelection2();
-              if (sel) {
-                const nr = document.createRange();
-                nr.setStart(next, 0);
-                nr.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nr);
-              }
-            }
-          }
-        });
-        return fixed;
-      }
-      function runNativeOrManualDelete(isBackward, range) {
-        const sel = getShadowSelection2();
-        const beforeHtml = nb.innerHTML;
-        try {
-          document.execCommand(isBackward ? "delete" : "forwardDelete");
-        } catch (_) {
-        }
-        cleanupZombieTokens(nb);
-        if (nb.innerHTML !== beforeHtml) return true;
-        if (!range || !sel) return false;
-        const curLine = getLineOfNode(nb, range.startContainer);
-        if (!curLine || isAtomicBlock(curLine)) return false;
-        if (!range.collapsed) {
-          pushHistory(true);
-          range.deleteContents();
-          if (!getLineText(curLine) && !curLine.querySelector("img, .wn-lp-token")) {
-            curLine.innerHTML = "<br>";
-            placeCaretInside(curLine, false);
-          }
-          persist(true);
-          return true;
-        }
-        if (range.startContainer.nodeType === 3) {
-          const tn = range.startContainer;
-          const txt = tn.textContent || "";
-          const off = range.startOffset;
-          if (isBackward && off > 0) {
-            const delLen = off >= 2 && txt.charCodeAt(off - 1) >= 56320 && txt.charCodeAt(off - 1) <= 57343 ? 2 : 1;
-            pushHistory(true);
-            tn.textContent = txt.slice(0, off - delLen) + txt.slice(off);
-            const nr = document.createRange();
-            nr.setStart(tn, off - delLen);
-            nr.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(nr);
-            if (!getLineText(curLine) && !curLine.querySelector("img, .wn-lp-token")) {
-              curLine.innerHTML = "<br>";
-              placeCaretInside(curLine, false);
-            } else {
-              handleBlockAndInlineTriggers(null);
-            }
-            persist(true);
-            return true;
-          }
-          if (!isBackward && off < txt.length) {
-            const delLen = off + 1 < txt.length && txt.charCodeAt(off) >= 55296 && txt.charCodeAt(off) <= 56319 ? 2 : 1;
-            pushHistory(true);
-            tn.textContent = txt.slice(0, off) + txt.slice(off + delLen);
-            const nr = document.createRange();
-            nr.setStart(tn, off);
-            nr.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(nr);
-            if (!getLineText(curLine) && !curLine.querySelector("img, .wn-lp-token")) {
-              curLine.innerHTML = "<br>";
-              placeCaretInside(curLine, false);
-            } else {
-              handleBlockAndInlineTriggers(null);
-            }
-            persist(true);
-            return true;
-          }
-        }
-        return false;
-      }
-      const deleteNonCollapsedSelectionSafely2 = (range, opts) => deleteNonCollapsedSelectionSafely(nb, range, {
+      findApi = createFindReplaceController({
+        noteEl,
+        nb,
+        nbWrap,
+        getShadowSelection: getShadowSelection2,
         pushHistory,
         persist,
-        getShadowSelection: getShadowSelection2,
-        ensureTrailingEditableLine,
-        syncLastCaretFromSelection
-      }, opts);
-      findApi = (() => {
-        const bar = noteEl.querySelector(".wn-findbar");
-        if (!bar) return null;
-        const findInp = bar.querySelector(".wn-find-inp");
-        const repRow = bar.querySelector(".wn-replace-row");
-        const repInp = bar.querySelector(".wn-rep-inp");
-        const countEl = bar.querySelector(".wn-find-count");
-        const prevBtn = bar.querySelector(".wn-find-prev");
-        const nextBtn = bar.querySelector(".wn-find-next");
-        const toggleRepBtn = bar.querySelector(".wn-find-toggle-rep");
-        const closeBtn = bar.querySelector(".wn-find-close");
-        const repOneBtn = bar.querySelector(".wn-rep-one");
-        const repAllBtn = bar.querySelector(".wn-rep-all");
-        let hlLayer = nbWrap ? nbWrap.querySelector(".wn-find-highlights") : null;
-        if (nbWrap && !hlLayer) {
-          hlLayer = document.createElement("div");
-          hlLayer.className = "wn-find-highlights";
-          hlLayer.setAttribute("aria-hidden", "true");
-          nbWrap.prepend(hlLayer);
-        }
-        let matches = [];
-        let currentIdx = -1;
-        let multiSelected = /* @__PURE__ */ new Set();
-        const clearHighlights = () => {
-          if (hlLayer) hlLayer.innerHTML = "";
-        };
-        const collectMatches = (query) => {
-          const out = [];
-          if (!query) return out;
-          const qLow = query.toLowerCase();
-          const lines = Array.from(nb.children);
-          for (const line of lines) {
-            if (isAtomicBlock(line)) continue;
-            const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT, null);
-            let node;
-            while (node = walker.nextNode()) {
-              const parent = node.parentElement;
-              if (!parent) continue;
-              if (parent.closest(".wn-d-open, .wn-d-close, .wn-block-prefix, .wn-mathblk-preview, .wn-math-inline, .wn-math-block, .wn-comment-pill, .wn-todo-cb")) continue;
-              const txt = node.textContent || "";
-              if (!txt || txt === "​") continue;
-              const low = txt.toLowerCase();
-              let pos = 0;
-              while (pos <= low.length - qLow.length) {
-                const hit = low.indexOf(qLow, pos);
-                if (hit === -1) break;
-                const hitText = txt.slice(hit, hit + query.length);
-                if (!hitText.includes("​")) {
-                  out.push({ node, start: hit, end: hit + query.length, line, tok: parent.closest(".wn-lp-token") });
-                }
-                pos = hit + Math.max(1, query.length);
-              }
-            }
-          }
-          return out;
-        };
-        const redraw = () => {
-          clearHighlights();
-          if (!hlLayer || bar.classList.contains("hidden") || !matches.length || !nbWrap) return;
-          const wrapRect = nbWrap.getBoundingClientRect();
-          const sTop = nbWrap.scrollTop;
-          const sLeft = nbWrap.scrollLeft;
-          const frag = document.createDocumentFragment();
-          matches.forEach((m, idx) => {
-            if (!m.node.isConnected) return;
-            try {
-              const r = document.createRange();
-              r.setStart(m.node, m.start);
-              r.setEnd(m.node, m.end);
-              const rects = r.getClientRects();
-              for (const rc of rects) {
-                if (rc.width <= 0 || rc.height <= 0) continue;
-                const box = document.createElement("div");
-                box.className = "wn-find-hl";
-                if (idx === currentIdx) box.classList.add("is-current");
-                else if (multiSelected.has(idx)) box.classList.add("is-multi");
-                box.style.top = `${rc.top - wrapRect.top + sTop}px`;
-                box.style.left = `${rc.left - wrapRect.left + sLeft}px`;
-                box.style.width = `${rc.width}px`;
-                box.style.height = `${rc.height}px`;
-                frag.appendChild(box);
-              }
-            } catch (_) {
-            }
-          });
-          hlLayer.appendChild(frag);
-        };
-        const updateCountBadge = () => {
-          if (!countEl) return;
-          if (!findInp.value) {
-            countEl.textContent = "0/0";
-          } else if (multiSelected.size > 1) {
-            countEl.textContent = t2("editor.findSelectedCount", { selected: multiSelected.size, total: matches.length });
-          } else {
-            countEl.textContent = matches.length ? `${currentIdx + 1}/${matches.length}` : "0/0";
-          }
-          if (repOneBtn) {
-            repOneBtn.textContent = multiSelected.size > 1 ? t2("editor.findReplaceSelected", { count: multiSelected.size }) : t2("editor.findReplaceOne");
-          }
-        };
-        const scrollToMatch = (m) => {
-          if (!m || !nbWrap || !m.node.isConnected) return;
-          try {
-            const r = document.createRange();
-            r.setStart(m.node, m.start);
-            r.setEnd(m.node, m.end);
-            const rc = r.getBoundingClientRect();
-            const wr = nbWrap.getBoundingClientRect();
-            if (rc.top < wr.top + 16) nbWrap.scrollTop -= wr.top - rc.top + 28;
-            else if (rc.bottom > wr.bottom - 16) nbWrap.scrollTop += rc.bottom - wr.bottom + 28;
-          } catch (_) {
-          }
-        };
-        const selectMatchInEditor = (m) => {
-          if (!m || !m.node.isConnected) return;
-          const sel = getShadowSelection2();
-          if (!sel) return;
-          const r = document.createRange();
-          r.setStart(m.node, m.start);
-          r.setEnd(m.node, m.end);
-          sel.removeAllRanges();
-          sel.addRange(r);
-        };
-        const refresh = (keepSelection = false) => {
-          const q = findInp.value || "";
-          matches = collectMatches(q);
-          if (!matches.length) {
-            currentIdx = -1;
-            multiSelected.clear();
-          } else {
-            if (!keepSelection || currentIdx < 0 || currentIdx >= matches.length) {
-              currentIdx = 0;
-              multiSelected.clear();
-            }
-          }
-          updateCountBadge();
-          redraw();
-        };
-        const syncTokenMdAfterEdit = (tok) => {
-          if (!tok || !tok.isConnected) return;
-          const kind = tok.getAttribute("data-kind");
-          if (tok.classList.contains("is-src")) {
-            const spec2 = kind ? TOKEN_SPEC[kind] : null;
-            const body = tok.querySelector(".wn-tok-body");
-            if (spec2 && body) {
-              const inner = body.textContent.replace(/\u200B/g, "");
-              if (!inner) {
-                tok.remove();
-                return;
-              }
-              tok.setAttribute("data-md", spec2.open + inner + spec2.close);
-              if (kind === "mathblk") syncMathBlockLivePreview(tok);
-            }
-            return;
-          }
-          const txt = (tok.textContent || "").replace(/\u200B/g, "");
-          if (!txt) {
-            tok.remove();
-            return;
-          }
-          const spec = kind ? TOKEN_SPEC[kind] : null;
-          if (spec) {
-            tok.setAttribute("data-md", spec.open + txt + spec.close);
-          } else if (kind === "link") {
-            const a = tok.querySelector("a");
-            const href = a?.getAttribute("href") || "";
-            if (href) tok.setAttribute("data-md", `[${txt}](${href})`);
-          }
-        };
-        const replaceAtIndices = (indices, repText) => {
-          if (!indices.length) return 0;
-          pushHistory(true);
-          const touchedTokens = /* @__PURE__ */ new Set();
-          const sorted = [...indices].sort((a, b) => b - a);
-          let count = 0;
-          for (const idx of sorted) {
-            const m = matches[idx];
-            if (!m || !m.node.isConnected) continue;
-            const old = m.node.textContent || "";
-            m.node.textContent = old.slice(0, m.start) + repText + old.slice(m.end);
-            if (m.tok) touchedTokens.add(m.tok);
-            count++;
-          }
-          touchedTokens.forEach(syncTokenMdAfterEdit);
-          if (count > 0) persist(true);
-          return count;
-        };
-        const open = ({ showReplace = false, prefill = "", focusFind = true } = {}) => {
-          bar.classList.remove("hidden");
-          if (showReplace) repRow.classList.remove("hidden");
-          if (prefill) findInp.value = prefill;
-          refresh(false);
-          if (matches.length && currentIdx >= 0) scrollToMatch(matches[currentIdx]);
-          if (focusFind) {
-            findInp.focus();
-            findInp.select();
-          }
-        };
-        const close = () => {
-          bar.classList.add("hidden");
-          multiSelected.clear();
-          clearHighlights();
-          nb.focus({ preventScroll: true });
-        };
-        const step = (dir) => {
-          if (!matches.length) return;
-          multiSelected.clear();
-          currentIdx = (currentIdx + dir + matches.length) % matches.length;
-          updateCountBadge();
-          redraw();
-          scrollToMatch(matches[currentIdx]);
-        };
-        const handleCtrlD = () => {
-          const sel = getShadowSelection2();
-          if (!sel || sel.rangeCount === 0) return false;
-          const range = sel.getRangeAt(0);
-          if (!nb.contains(range.startContainer)) return false;
-          if (range.collapsed) {
-            const sc = range.startContainer;
-            if (sc.nodeType !== 3) return false;
-            const txt = sc.textContent || "";
-            const off = range.startOffset;
-            let start = off;
-            let end = off;
-            const isWordCh = (c) => /[a-zA-Z0-9_\u4e00-\u9fff]/.test(c);
-            while (start > 0 && isWordCh(txt[start - 1])) start--;
-            while (end < txt.length && isWordCh(txt[end])) end++;
-            if (start === end) return false;
-            const nr = document.createRange();
-            nr.setStart(sc, start);
-            nr.setEnd(sc, end);
-            sel.removeAllRanges();
-            sel.addRange(nr);
-            const word = nr.toString().replace(/\u200B/g, "");
-            if (!word) return false;
-            open({ showReplace: true, prefill: word, focusFind: false });
-            const hitIdx = matches.findIndex((m) => m.node === sc && m.start === start && m.end === end);
-            currentIdx = hitIdx >= 0 ? hitIdx : 0;
-            multiSelected = new Set(matches.length ? [currentIdx] : []);
-            updateCountBadge();
-            redraw();
-            return true;
-          }
-          const selText = range.toString().replace(/\u200B/g, "").trim();
-          if (!selText || selText.includes("\n")) return false;
-          if (bar.classList.contains("hidden") || findInp.value !== selText) {
-            open({ showReplace: true, prefill: selText, focusFind: false });
-            const hitIdx = matches.findIndex((m) => m.node === range.startContainer && m.start === range.startOffset);
-            currentIdx = hitIdx >= 0 ? hitIdx : 0;
-            multiSelected = new Set(matches.length ? [currentIdx] : []);
-            updateCountBadge();
-            redraw();
-            return true;
-          }
-          if (!matches.length) return true;
-          if (multiSelected.size === 0 && currentIdx >= 0) multiSelected.add(currentIdx);
-          let nextIdx = -1;
-          for (let stepOffset = 1; stepOffset <= matches.length; stepOffset++) {
-            const cand = (Math.max(0, currentIdx) + stepOffset) % matches.length;
-            if (!multiSelected.has(cand)) {
-              nextIdx = cand;
-              break;
-            }
-          }
-          if (nextIdx >= 0) {
-            currentIdx = nextIdx;
-            multiSelected.add(nextIdx);
-            selectMatchInEditor(matches[nextIdx]);
-            scrollToMatch(matches[nextIdx]);
-            updateCountBadge();
-            redraw();
-          } else {
-            showToast2(t2("editor.findSelectAllToast", { count: multiSelected.size }));
-          }
-          return true;
-        };
-        bar.addEventListener("mousedown", (e) => {
-          e.stopPropagation();
-        });
-        findInp.addEventListener("input", () => refresh(false));
-        findInp.addEventListener("keydown", (e) => {
-          e.stopPropagation();
-          if (e.key === "Escape") {
-            e.preventDefault();
-            close();
-          } else if (e.key === "Enter") {
-            e.preventDefault();
-            step(e.shiftKey ? -1 : 1);
-          } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "h") {
-            e.preventDefault();
-            repRow.classList.remove("hidden");
-            repInp.focus();
-          }
-        });
-        repInp.addEventListener("keydown", (e) => {
-          e.stopPropagation();
-          if (e.key === "Escape") {
-            e.preventDefault();
-            close();
-          } else if (e.key === "Enter") {
-            e.preventDefault();
-            repOneBtn.click();
-          }
-        });
-        prevBtn.addEventListener("click", () => step(-1));
-        nextBtn.addEventListener("click", () => step(1));
-        toggleRepBtn.addEventListener("click", () => {
-          repRow.classList.toggle("hidden");
-          if (!repRow.classList.contains("hidden")) repInp.focus();
-        });
-        closeBtn.addEventListener("click", close);
-        repOneBtn.addEventListener("click", () => {
-          if (!matches.length) return;
-          const targets = multiSelected.size > 1 ? Array.from(multiSelected) : currentIdx >= 0 ? [currentIdx] : [0];
-          const replaced = replaceAtIndices(targets, repInp.value || "");
-          multiSelected.clear();
-          refresh(true);
-          if (replaced > 1) showToast2(t2("editor.findReplacedCount", { count: replaced }));
-        });
-        repAllBtn.addEventListener("click", () => {
-          if (!matches.length) return;
-          const all = matches.map((_, i) => i);
-          const replaced = replaceAtIndices(all, repInp.value || "");
-          multiSelected.clear();
-          refresh(false);
-          if (replaced > 0) showToast2(t2("editor.findReplacedAllCount", { count: replaced }));
-        });
-        return {
-          open,
-          close,
-          isOpen: () => !bar.classList.contains("hidden"),
-          refresh: () => {
-            if (!bar.classList.contains("hidden")) refresh(true);
-          },
-          redraw,
-          handleCtrlD
-        };
-      })();
+        showToast: showToast2
+      });
       nb.addEventListener("mouseover", (e) => {
         const addColBar = e.target.closest ? e.target.closest(".wn-tbl-add-col-bar") : null;
         if (addColBar) {
@@ -12186,402 +16474,34 @@ ${clipMd}` : clipMd;
           hideTableTooltip();
         }
       });
-      nb.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0) return;
-        const tblBlockHandle = e.target.closest ? e.target.closest(".wn-tbl-block-handle") : null;
-        if (tblBlockHandle) {
-          e.preventDefault();
-          e.stopPropagation();
-          hideTableTooltip();
-          const tblBlock = tblBlockHandle.closest(".wn-table-block");
-          const tableEl = tblBlock?.querySelector("table.wn-tbl");
-          if (!tblBlock || !tableEl) return;
-          const wasSelected = tblBlock.classList.contains("is-selected");
-          const ctxPayload = {
-            nb,
-            persist,
-            pushHistory,
-            focusTableCell,
-            ensureTrailingEditableLine,
-            recordCaretLine,
-            copyTableBlockToClipboard,
-            selectWholeTableBlock,
-            cutWholeTableBlock,
-            moveAtomicBlockVertically
-          };
-          const pid2 = e.pointerId;
-          const startX2 = e.clientX;
-          const startY2 = e.clientY;
-          let dragging2 = false;
-          let dropTarget2 = null;
-          let dropPos2 = "after";
-          const clearTblBlockDropIndicators = () => {
-            nb.querySelectorAll(".wn-drop-before, .wn-drop-after").forEach((el) => {
-              el.classList.remove("wn-drop-before", "wn-drop-after");
-            });
-          };
-          const onMove2 = (me) => {
-            if (me.pointerId !== pid2) return;
-            if (typeof me.buttons === "number" && (me.buttons & 1) === 0) {
-              onEnd2();
-              return;
-            }
-            if (!dragging2) {
-              if (Math.hypot(me.clientX - startX2, me.clientY - startY2) < 5) return;
-              dragging2 = true;
-              closeRichContextMenu();
-              selectWholeTableBlock(tblBlock);
-              tblBlockHandle.classList.add("is-dragging");
-              tblBlock.classList.add("is-dragging");
-            }
-            clearTblBlockDropIndicators();
-            dropTarget2 = null;
-            const lines = Array.from(nb.children).filter((c) => c !== tblBlock);
-            for (const ln of lines) {
-              const r = ln.getBoundingClientRect();
-              if (me.clientY <= r.bottom) {
-                dropTarget2 = ln;
-                dropPos2 = me.clientY < r.top + r.height / 2 ? "before" : "after";
-                ln.classList.add(dropPos2 === "before" ? "wn-drop-before" : "wn-drop-after");
-                break;
-              }
-            }
-            if (!dropTarget2 && lines.length > 0) {
-              dropTarget2 = lines[lines.length - 1];
-              dropPos2 = "after";
-              dropTarget2.classList.add("wn-drop-after");
-            }
-          };
-          const onEnd2 = () => {
-            window.removeEventListener("pointermove", onMove2, true);
-            window.removeEventListener("pointerup", onEnd2, true);
-            window.removeEventListener("pointercancel", onEnd2, true);
-            clearTblBlockDropIndicators();
-            tblBlock.classList.remove("is-dragging");
-            clearTableSelectionHighlights();
-            if (dragging2) {
-              if (dropTarget2 && dropTarget2.parentNode === nb && dropTarget2 !== tblBlock) {
-                pushHistory(true);
-                if (dropPos2 === "before") dropTarget2.before(tblBlock);
-                else dropTarget2.after(tblBlock);
-                ensureTrailingEditableLine();
-                selectWholeTableBlock(tblBlock);
-                requestAnimationFrame(() => syncTableHandles(tblBlock));
-                persist(true);
-              } else {
-                selectWholeTableBlock(tblBlock);
-              }
-            } else {
-              selectWholeTableBlock(tblBlock);
-              if (wasSelected) {
-                const firstCell = tableEl.querySelector("th, td");
-                if (firstCell) openTableHandleMenu("table", tblBlockHandle, firstCell, ctxPayload);
-              }
-            }
-          };
-          window.addEventListener("pointermove", onMove2, true);
-          window.addEventListener("pointerup", onEnd2, true);
-          window.addEventListener("pointercancel", onEnd2, true);
-          return;
-        }
-        const tblColHandle = e.target.closest ? e.target.closest(".wn-tbl-col-handle") : null;
-        const tblRowHandle = e.target.closest ? e.target.closest(".wn-tbl-row-handle") : null;
-        if (tblColHandle || tblRowHandle) {
-          e.preventDefault();
-          e.stopPropagation();
-          hideTableTooltip();
-          const tblBlock = (tblColHandle || tblRowHandle).closest(".wn-table-block");
-          const tableEl = tblBlock?.querySelector("table.wn-tbl");
-          if (!tblBlock || !tableEl) return;
-          const ctxPayload = {
-            nb,
-            persist,
-            pushHistory,
-            focusTableCell,
-            ensureTrailingEditableLine,
-            recordCaretLine,
-            copyTableBlockToClipboard
-          };
-          const pid2 = e.pointerId;
-          const startX2 = e.clientX;
-          const startY2 = e.clientY;
-          let dragging2 = false;
-          if (tblColHandle) {
-            const srcCol = Number(tblColHandle.dataset.colIdx);
-            const colCount = tableEl.querySelectorAll("thead tr th").length;
-            let targetCol = srcCol;
-            const onMove2 = (me) => {
-              if (me.pointerId !== pid2) return;
-              if (typeof me.buttons === "number" && (me.buttons & 1) === 0) {
-                onEnd2();
-                return;
-              }
-              if (!dragging2) {
-                if (Math.abs(me.clientX - startX2) < 5) return;
-                dragging2 = true;
-                closeRichContextMenu();
-                tblColHandle.classList.add("is-dragging");
-                tableEl.querySelectorAll("tr").forEach((tr) => tr.children[srcCol]?.classList.add("wn-col-dragging"));
-              }
-              const ths = Array.from(tableEl.querySelectorAll("thead tr th"));
-              const tblRect = tableEl.getBoundingClientRect();
-              let ins = colCount - 1;
-              let dropX = tblRect.right;
-              for (let i = 0; i < ths.length; i++) {
-                const r = ths[i].getBoundingClientRect();
-                const mid = r.left + r.width / 2;
-                if (me.clientX < mid) {
-                  ins = i > srcCol ? i - 1 : i;
-                  dropX = r.left;
-                  break;
-                }
-                if (i === ths.length - 1) {
-                  ins = colCount - 1;
-                  dropX = r.right;
-                }
-              }
-              targetCol = Math.max(0, Math.min(colCount - 1, ins));
-              showTableDropLine("vertical", dropX, tblRect.top, tblRect.height);
-            };
-            const onEnd2 = () => {
-              window.removeEventListener("pointermove", onMove2, true);
-              window.removeEventListener("pointerup", onEnd2, true);
-              window.removeEventListener("pointercancel", onEnd2, true);
-              hideTableDropLine();
-              clearTableSelectionHighlights();
-              if (dragging2) {
-                if (targetCol !== srcCol) moveTableColTo(tblBlock, srcCol, targetCol, ctxPayload);
-              } else {
-                const thCell = tableEl.querySelectorAll("thead tr th")[srcCol];
-                if (thCell) openTableHandleMenu("col", tblColHandle, thCell, ctxPayload);
-              }
-            };
-            window.addEventListener("pointermove", onMove2, true);
-            window.addEventListener("pointerup", onEnd2, true);
-            window.addEventListener("pointercancel", onEnd2, true);
-            return;
-          }
-          if (tblRowHandle) {
-            const rowType = tblRowHandle.dataset.rowType;
-            const srcRow = Number(tblRowHandle.dataset.rowIdx);
-            const bodyRows = Array.from(tableEl.querySelectorAll("tbody tr"));
-            let targetRow = srcRow;
-            const onMove2 = (me) => {
-              if (me.pointerId !== pid2 || rowType !== "body" || bodyRows.length < 2) return;
-              if (typeof me.buttons === "number" && (me.buttons & 1) === 0) {
-                onEnd2();
-                return;
-              }
-              if (!dragging2) {
-                if (Math.abs(me.clientY - startY2) < 5) return;
-                dragging2 = true;
-                closeRichContextMenu();
-                tblRowHandle.classList.add("is-dragging");
-                bodyRows[srcRow]?.classList.add("wn-row-dragging");
-              }
-              const tbodyRect = tableEl.querySelector("tbody")?.getBoundingClientRect() || tableEl.getBoundingClientRect();
-              let ins = bodyRows.length - 1;
-              let dropY = tbodyRect.bottom;
-              for (let i = 0; i < bodyRows.length; i++) {
-                const r = bodyRows[i].getBoundingClientRect();
-                const mid = r.top + r.height / 2;
-                if (me.clientY < mid) {
-                  ins = i > srcRow ? i - 1 : i;
-                  dropY = r.top;
-                  break;
-                }
-                if (i === bodyRows.length - 1) {
-                  ins = bodyRows.length - 1;
-                  dropY = r.bottom;
-                }
-              }
-              targetRow = Math.max(0, Math.min(bodyRows.length - 1, ins));
-              showTableDropLine("horizontal", tbodyRect.left, dropY, tbodyRect.width);
-            };
-            const onEnd2 = () => {
-              window.removeEventListener("pointermove", onMove2, true);
-              window.removeEventListener("pointerup", onEnd2, true);
-              window.removeEventListener("pointercancel", onEnd2, true);
-              hideTableDropLine();
-              clearTableSelectionHighlights();
-              if (dragging2 && rowType === "body") {
-                if (targetRow !== srcRow) moveTableRowTo(tblBlock, srcRow, targetRow, ctxPayload);
-              } else {
-                const rowTr = rowType === "head" ? tableEl.querySelector("thead tr") : bodyRows[srcRow];
-                const firstCell = rowTr?.querySelector("th, td");
-                if (firstCell) openTableHandleMenu("row", tblRowHandle, firstCell, ctxPayload);
-              }
-            };
-            window.addEventListener("pointermove", onMove2, true);
-            window.addEventListener("pointerup", onEnd2, true);
-            window.addEventListener("pointercancel", onEnd2, true);
-            return;
-          }
-        }
-        const handle = e.target.closest ? e.target.closest(".wn-img-resize") : null;
-        if (handle) {
-          e.preventDefault();
-          e.stopPropagation();
-          const imgItem2 = handle.closest(".wn-img-item") || handle.closest(".wn-img-block");
-          const frame2 = imgItem2?.querySelector(".wn-img-frame");
-          if (!imgItem2 || !frame2) return;
-          clearAtomicSelections();
-          imgItem2.classList.add("is-selected");
-          const startX2 = e.clientX;
-          const startW = frame2.getBoundingClientRect().width;
-          const maxW = Math.max(120, nb.clientWidth - 16);
-          const pid2 = e.pointerId;
-          let active = true;
-          try {
-            handle.setPointerCapture(pid2);
-          } catch (_) {
-          }
-          const onMove2 = (me) => {
-            if (!active || me.pointerId !== pid2) return;
-            if (typeof me.buttons === "number" && (me.buttons & 1) === 0) {
-              onEnd2();
-              return;
-            }
-            const nw = Math.max(60, Math.min(maxW, Math.round(startW + (me.clientX - startX2))));
-            frame2.style.width = `${nw}px`;
-            imgItem2.setAttribute("data-width", String(nw));
-            if (imgItem2.classList.contains("wn-img-item")) imgItem2.style.flex = "0 0 auto";
-          };
-          const onEnd2 = () => {
-            if (!active) return;
-            active = false;
-            try {
-              if (handle.hasPointerCapture?.(pid2)) handle.releasePointerCapture(pid2);
-            } catch (_) {
-            }
-            window.removeEventListener("pointermove", onMove2, true);
-            window.removeEventListener("pointerup", onEnd2, true);
-            window.removeEventListener("pointercancel", onEnd2, true);
-            persist(true);
-          };
-          window.addEventListener("pointermove", onMove2, true);
-          window.addEventListener("pointerup", onEnd2, true);
-          window.addEventListener("pointercancel", onEnd2, true);
-          return;
-        }
-        if (e.target.closest && e.target.closest(".wn-img-btn")) return;
-        const frame = e.target.closest ? e.target.closest(".wn-img-frame") : null;
-        if (!frame) return;
-        const imgItem = frame.closest(".wn-img-item") || frame.closest(".wn-img-block");
-        const srcBlock = frame.closest(".wn-img-block");
-        if (!imgItem || !srcBlock) return;
-        const startX = e.clientX;
-        const startY = e.clientY;
-        const pid = e.pointerId;
-        let dragging = false;
-        let dropTarget = null;
-        let dropTargetItem = null;
-        let dropPos = "after";
-        const clearDropIndicators = () => {
-          nb.querySelectorAll(".wn-drop-before, .wn-drop-after, .wn-drop-left, .wn-drop-right").forEach((el) => {
-            el.classList.remove("wn-drop-before", "wn-drop-after", "wn-drop-left", "wn-drop-right");
-          });
-        };
-        const onMove = (me) => {
-          if (me.pointerId !== pid) return;
-          if (typeof me.buttons === "number" && (me.buttons & 1) === 0) {
-            onEnd();
-            return;
-          }
-          if (!dragging) {
-            if (Math.hypot(me.clientX - startX, me.clientY - startY) < 6) return;
-            dragging = true;
-            imgItem.classList.add("is-dragging");
-          }
-          clearDropIndicators();
-          dropTarget = null;
-          dropTargetItem = null;
-          const allItems = Array.from(nb.querySelectorAll(".wn-img-item")).filter((it) => it !== imgItem);
-          for (const candidate of allItems) {
-            const candFrame = candidate.querySelector(".wn-img-frame") || candidate;
-            const r = candFrame.getBoundingClientRect();
-            if (me.clientY >= r.top + r.height * 0.14 && me.clientY <= r.bottom - r.height * 0.14 && me.clientX >= r.left - 18 && me.clientX <= r.right + 18) {
-              dropTargetItem = candidate;
-              dropPos = me.clientX < r.left + r.width / 2 ? "left" : "right";
-              candidate.classList.add(dropPos === "left" ? "wn-drop-left" : "wn-drop-right");
-              return;
-            }
-          }
-          const srcSiblingsCount = srcBlock.querySelectorAll(":scope > .wn-img-item").length;
-          const lines = Array.from(nb.children).filter((c) => !(c === srcBlock && srcSiblingsCount <= 1));
-          for (const ln of lines) {
-            const r = ln.getBoundingClientRect();
-            if (me.clientY <= r.bottom) {
-              dropTarget = ln;
-              dropPos = me.clientY < r.top + r.height / 2 ? "before" : "after";
-              ln.classList.add(dropPos === "before" ? "wn-drop-before" : "wn-drop-after");
-              break;
-            }
-          }
-          if (!dropTarget && lines.length > 0) {
-            dropTarget = lines[lines.length - 1];
-            dropPos = "after";
-            dropTarget.classList.add("wn-drop-after");
-          }
-        };
-        const onEnd = () => {
-          window.removeEventListener("pointermove", onMove, true);
-          window.removeEventListener("pointerup", onEnd, true);
-          window.removeEventListener("pointercancel", onEnd, true);
-          clearDropIndicators();
-          if (dragging) {
-            imgItem.classList.remove("is-dragging");
-            if (dropTargetItem && dropTargetItem.isConnected) {
-              const destBlock = dropTargetItem.closest(".wn-img-block");
-              if (destBlock) {
-                pushHistory(true);
-                if (dropPos === "left") dropTargetItem.before(imgItem);
-                else dropTargetItem.after(imgItem);
-                const halfMax = Math.max(120, Math.floor((nb.clientWidth - 24) * 0.55));
-                destBlock.querySelectorAll(":scope > .wn-img-item").forEach((it) => {
-                  const wAttr = Number(it.getAttribute("data-width") || 0);
-                  if (wAttr > halfMax) {
-                    it.removeAttribute("data-width");
-                    it.style.flex = "";
-                    const fr = it.querySelector(".wn-img-frame");
-                    if (fr) fr.style.width = "";
-                  }
-                });
-                syncImageBlockLayout(destBlock);
-                if (srcBlock !== destBlock) syncImageBlockLayout(srcBlock);
-                ensureTrailingEditableLine();
-                persist(true);
-              }
-            } else if (dropTarget && dropTarget.parentNode === nb) {
-              pushHistory(true);
-              const remaining = srcBlock.querySelectorAll(":scope > .wn-img-item").length;
-              let movingEl = srcBlock;
-              if (remaining > 1 && imgItem.classList.contains("wn-img-item")) {
-                const newRow = document.createElement("div");
-                newRow.className = "wn-line wn-img-block";
-                newRow.setAttribute("data-block", "image");
-                newRow.setAttribute("contenteditable", "false");
-                newRow.setAttribute("tabindex", "-1");
-                newRow.appendChild(imgItem);
-                syncImageBlockLayout(newRow);
-                syncImageBlockLayout(srcBlock);
-                movingEl = newRow;
-              }
-              if (movingEl !== dropTarget) {
-                if (dropPos === "before") dropTarget.before(movingEl);
-                else dropTarget.after(movingEl);
-              }
-              ensureTrailingEditableLine();
-              persist(true);
-            }
-          }
-        };
-        window.addEventListener("pointermove", onMove, true);
-        window.addEventListener("pointerup", onEnd, true);
-        window.addEventListener("pointercancel", onEnd, true);
+      bindEditorPointerGestures(nb, {
+        allSel,
+        persist,
+        pushHistory,
+        focusTableCell,
+        ensureTrailingEditableLine,
+        recordCaretLine,
+        copyTableBlockToClipboard,
+        selectWholeTableBlock,
+        cutWholeTableBlock,
+        moveAtomicBlockVertically,
+        clearAtomicSelections,
+        closeRichContextMenu,
+        openTableHandleMenu,
+        moveTableColTo: moveTableColTo2,
+        moveTableRowTo: moveTableRowTo2
       });
       nb.addEventListener("mousedown", (e) => {
         isComposing = false;
+        if (e.button !== 0) {
+          if (e.button === 2) {
+            const s = getShadowSelection2();
+            if (allSel.isActive() || s && s.rangeCount > 0 && !s.isCollapsed && nb.contains(s.getRangeAt(0).commonAncestorContainer)) {
+              e.preventDefault();
+            }
+          }
+          return;
+        }
         if (e.target.closest && e.target.closest(".wn-img-resize")) {
           e.preventDefault();
           e.stopPropagation();
@@ -12795,6 +16715,7 @@ ${clipMd}` : clipMd;
         persist();
       });
       nb.addEventListener("compositionstart", () => {
+        if (allSel.isActive()) allSel.clearAllContent(clearAllNoteCtx);
         isComposing = true;
         awaitCompositionTrailingInput = false;
       });
@@ -12811,9 +16732,8 @@ ${clipMd}` : clipMd;
         persist();
       });
       nb.addEventListener("input", (e) => {
-        if (isComposing) {
-          return;
-        }
+        allSel.clear();
+        if (isComposing) return;
         const isTrailingCompositionInput = e?.inputType === "insertCompositionText" || e?.inputType === "insertFromComposition";
         if (awaitCompositionTrailingInput && isTrailingCompositionInput) {
           awaitCompositionTrailingInput = false;
@@ -12855,24 +16775,41 @@ ${clipMd}` : clipMd;
         const hostPrevented = e.defaultPrevented;
         if (e.key !== "Escape") e.stopPropagation();
         isPointerDragging = false;
-        if (isImeEvent(e)) {
-          return;
-        }
+        if (isImeEvent(e)) return;
         cleanupZombieTokens(nb);
         const mod = e.ctrlKey || e.metaKey;
-        const kLow = e.key.toLowerCase();
-        if (pendingCloseChars && !e.isComposing) {
-          const matchesPending = e.key === pendingCloseChars.ch || pendingCloseChars.ch === "$" && e.key === "￥";
-          if (!mod && !e.altKey && Date.now() - pendingCloseChars.ts < 800 && matchesPending && pendingCloseChars.remaining > 0) {
+        const kLow = normalizeShortcutKey(e);
+        if (allSel.isActive()) {
+          if (mod && !e.altKey && !e.shiftKey && kLow === "a") {
             e.preventDefault();
-            pendingCloseChars.remaining -= 1;
-            if (pendingCloseChars.remaining <= 0) pendingCloseChars = null;
+            e.stopPropagation();
+            selectAllEditorContents();
             return;
           }
-          if (e.key !== "Shift" && e.key !== "Control" && e.key !== "Meta" && e.key !== "Alt") {
-            pendingCloseChars = null;
+          if (mod && !e.altKey && !e.shiftKey && (kLow === "c" || kLow === "x")) {
+            const curSel = getShadowSelection2();
+            const hasNativeRange = !hostPrevented && !!(curSel && curSel.rangeCount > 0 && !curSel.isCollapsed && nb.contains(curSel.getRangeAt(0).commonAncestorContainer));
+            if (hasNativeRange) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (kLow === "c") {
+              st.lastShadowCopySeq += 1;
+              noteEl._wnCopySelection();
+            } else {
+              st.lastShadowCutSeq += 1;
+              noteEl._wnCutSelection();
+            }
+            return;
           }
+          if (!mod && !e.altKey && !e.isComposing && (e.key === "Backspace" || e.key === "Delete" || e.key === "Enter")) {
+            e.preventDefault();
+            allSel.clearAllContent(clearAllNoteCtx);
+            return;
+          }
+          if (!mod && !e.altKey && !e.isComposing && e.key.length === 1) allSel.clearAllContent(clearAllNoteCtx);
+          else if (e.key === "Escape" || e.key === "Tab" || e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End" || e.key === "PageUp" || e.key === "PageDown") allSel.clear();
         }
+        if (consumePendingCloseChar(e, mod)) return;
         if (mod && !e.altKey && kLow === "z") {
           e.preventDefault();
           e.stopPropagation();
@@ -12886,234 +16823,45 @@ ${clipMd}` : clipMd;
           redoNote();
           return;
         }
-        const activeCell = e.target?.closest ? e.target.closest(".wn-tbl th, .wn-tbl td") : null;
-        if (activeCell && !e.isComposing) {
-          const tblBlock = activeCell.closest(".wn-table-block");
-          if (e.key === "Tab") {
-            e.preventDefault();
-            e.stopPropagation();
-            const allCells = Array.from(tblBlock.querySelectorAll("th, td"));
-            const ci = allCells.indexOf(activeCell);
-            if (e.shiftKey) {
-              if (ci > 0) focusTableCell(allCells[ci - 1], true);
-              else focusEditableLineBefore(tblBlock);
-            } else {
-              if (ci >= 0 && ci + 1 < allCells.length) focusTableCell(allCells[ci + 1], true);
-              else {
-                pushHistory(true);
-                addTableRow(tblBlock, 0);
-                persist(true);
-              }
-            }
-            return;
-          }
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            e.stopPropagation();
-            const tr = activeCell.closest("tr");
-            const colIdx = tr ? Array.prototype.indexOf.call(tr.children, activeCell) : 0;
-            const allRows = Array.from(tblBlock.querySelectorAll("tr"));
-            const rIdx = allRows.indexOf(tr);
-            if (rIdx >= 0 && rIdx + 1 < allRows.length) {
-              const nextCell = allRows[rIdx + 1].children[Math.max(0, colIdx)];
-              if (nextCell) focusTableCell(nextCell, true);
-            } else {
-              pushHistory(true);
-              addTableRow(tblBlock, Math.max(0, colIdx));
-              persist(true);
-            }
-            return;
-          }
-          if (mod && !e.altKey && !e.shiftKey && kLow === "a") {
-            e.preventDefault();
-            e.stopPropagation();
-            const cellClean = activeCell.textContent.replace(/\u200B/g, "");
-            const cSel = getShadowSelection2();
-            const cRange = cSel && cSel.rangeCount > 0 && activeCell.contains(cSel.getRangeAt(0).commonAncestorContainer) ? cSel.getRangeAt(0) : null;
-            const selClean = cRange ? cRange.toString().replace(/\u200B/g, "") : "";
-            if (!cellClean || cRange && !cRange.collapsed && selClean.length >= cellClean.length) {
-              selectWholeTableBlock(tblBlock);
-            } else if (cSel) {
-              const rAll = document.createRange();
-              rAll.selectNodeContents(activeCell);
-              cSel.removeAllRanges();
-              cSel.addRange(rAll);
-            }
-            return;
-          }
-          if (e.altKey && !mod && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-            e.preventDefault();
-            e.stopPropagation();
-            moveAtomicBlockVertically(tblBlock, e.key === "ArrowUp" ? -1 : 1, { keepActiveCell: activeCell });
-            return;
-          }
-          if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            selectWholeTableBlock(tblBlock);
-            return;
+        if (handleAtomicBlockKeydown(e, {
+          nb,
+          st,
+          mod,
+          kLow,
+          isImeEvent,
+          getShadowSelection: getShadowSelection2,
+          selectAllEditorContents,
+          pushHistory,
+          persist,
+          ensureTrailingEditableLine,
+          clearAtomicSelections,
+          recordCaretLine,
+          focusTableCell,
+          addTableRow,
+          selectWholeTableBlock,
+          cutWholeTableBlock,
+          moveAtomicBlockVertically,
+          focusEditableLineAfter,
+          focusEditableLineBefore,
+          copyImageBlockToClipboard,
+          copyTableBlockToClipboard,
+          showToast: showToast2
+        })) return;
+        if (hostPrevented && mod && !e.altKey && !e.shiftKey && (kLow === "c" || kLow === "x") && !(e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA"))) {
+          if (kLow === "x") {
+            st.lastShadowCutSeq += 1;
+            noteEl._wnCutSelection();
+          } else {
+            st.lastShadowCopySeq += 1;
+            noteEl._wnCopySelection();
           }
           return;
-        }
-        const selTbl = nb.querySelector(".wn-table-block.is-selected");
-        if (selTbl) {
-          if (mod && !e.altKey && !e.shiftKey && kLow === "a") {
-            e.preventDefault();
-            e.stopPropagation();
-            selectAllEditorContents();
-            return;
-          }
-          if (e.altKey && !mod && !e.isComposing && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-            e.preventDefault();
-            e.stopPropagation();
-            if (e.shiftKey) {
-              const dupBlocks = createBlockElementsFromMarkdown(serializeTableBlockToMarkdown(selTbl));
-              const dupTbl = dupBlocks?.find((b) => b.getAttribute?.("data-block") === "table");
-              if (dupTbl) {
-                pushHistory(true);
-                if (e.key === "ArrowUp") selTbl.before(dupTbl);
-                else selTbl.after(dupTbl);
-                ensureTrailingEditableLine();
-                selectWholeTableBlock(dupTbl);
-                requestAnimationFrame(() => syncTableHandles(dupTbl));
-                persist(true);
-              }
-            } else {
-              moveAtomicBlockVertically(selTbl, e.key === "ArrowUp" ? -1 : 1, { keepSelected: true });
-            }
-            return;
-          }
-          if (mod && !e.altKey && kLow === "c") {
-            e.preventDefault();
-            e.stopPropagation();
-            copyTableBlockToClipboard(selTbl);
-            return;
-          }
-          if (mod && !e.altKey && kLow === "x") {
-            e.preventDefault();
-            e.stopPropagation();
-            cutWholeTableBlock(selTbl);
-            return;
-          }
-          if (e.key === "Backspace" || e.key === "Delete") {
-            e.preventDefault();
-            pushHistory(true);
-            const target = selTbl.previousElementSibling || selTbl.nextElementSibling;
-            selTbl.remove();
-            const fallback = ensureTrailingEditableLine();
-            const focusEl = target && target.parentNode === nb && !isAtomicBlock(target) ? target : fallback;
-            if (focusEl && !isAtomicBlock(focusEl)) {
-              recordCaretLine(focusEl);
-              placeCaretInside(focusEl, true);
-            }
-            persist(true);
-            return;
-          }
-          if (!mod && !e.altKey && (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowRight")) {
-            e.preventDefault();
-            if (e.key === "Enter") {
-              const firstCell = selTbl.querySelector("th, td");
-              if (firstCell) {
-                focusTableCell(firstCell, false);
-                return;
-              }
-            }
-            focusEditableLineAfter(selTbl);
-            return;
-          }
-          if (!mod && !e.altKey && (e.key === "ArrowUp" || e.key === "ArrowLeft")) {
-            e.preventDefault();
-            focusEditableLineBefore(selTbl);
-            return;
-          }
-          if (e.key === "Escape") {
-            selTbl.classList.remove("is-selected");
-            return;
-          }
-          if (!mod && !e.altKey && !e.isComposing && e.key.length === 1) {
-            focusEditableLineAfter(selTbl);
-          }
-        }
-        const selImg = nb.querySelector(".wn-img-item.is-selected") || nb.querySelector(".wn-img-block.is-selected");
-        if (selImg) {
-          if (mod && !e.altKey && !e.shiftKey && kLow === "a") {
-            e.preventDefault();
-            e.stopPropagation();
-            selectAllEditorContents();
-            return;
-          }
-          const selItem = selImg.classList.contains("wn-img-item") ? selImg : selImg.querySelector(".wn-img-item") || selImg;
-          const selBlock = selItem.closest(".wn-img-block") || selImg;
-          if (mod && !e.altKey && kLow === "c") {
-            e.preventDefault();
-            e.stopPropagation();
-            copyImageBlockToClipboard(selItem);
-            return;
-          }
-          if (mod && !e.altKey && kLow === "x") {
-            e.preventDefault();
-            e.stopPropagation();
-            pushHistory(true);
-            copyImageBlockToClipboard(selItem);
-            const target = selBlock.nextElementSibling || selBlock.previousElementSibling;
-            if (selItem.classList.contains("wn-img-item")) {
-              selItem.remove();
-              syncImageBlockLayout(selBlock);
-            } else {
-              selImg.remove();
-            }
-            const fallback = ensureTrailingEditableLine();
-            const focusEl = target && target.parentNode === nb ? target : fallback;
-            if (!selBlock.isConnected && focusEl && focusEl.getAttribute("data-block") !== "image") {
-              recordCaretLine(focusEl);
-              placeCaretInside(focusEl.getAttribute("data-block") === "todo" ? focusEl.querySelector(".wn-todo-text") || focusEl : focusEl, false);
-            }
-            persist(true);
-            showToast2(t2("editor.cutImg"));
-            return;
-          }
-          if (e.key === "Backspace" || e.key === "Delete") {
-            e.preventDefault();
-            pushHistory(true);
-            const target = selBlock.previousElementSibling || selBlock.nextElementSibling;
-            if (selItem.classList.contains("wn-img-item")) {
-              selItem.remove();
-              syncImageBlockLayout(selBlock);
-            } else {
-              selImg.remove();
-            }
-            const fallback = ensureTrailingEditableLine();
-            const focusEl = target && target.parentNode === nb ? target : fallback;
-            if (!selBlock.isConnected && focusEl) {
-              recordCaretLine(focusEl);
-              if (focusEl.getAttribute("data-block") !== "image") placeCaretInside(focusEl, true);
-            }
-            persist(true);
-            return;
-          }
-          if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowRight") {
-            e.preventDefault();
-            focusEditableLineAfter(selBlock);
-            if (e.key === "Enter") persist(true);
-            return;
-          }
-          if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
-            e.preventDefault();
-            focusEditableLineBefore(selBlock);
-            return;
-          }
-          if (e.key === "Escape") {
-            selImg.classList.remove("is-selected");
-            return;
-          }
-          if (!mod && !e.altKey && !e.isComposing && e.key.length === 1) {
-            focusEditableLineAfter(selBlock);
-          }
         }
         let sel = getShadowSelection2();
         let range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
         if (!range && (e.key === "Backspace" || e.key === "Delete") && !e.isComposing && nb.children.length > 0) {
-          const recIdx = Math.max(0, Math.min(lastCaretLineIdx >= 0 ? lastCaretLineIdx : nb.children.length - 1, nb.children.length - 1));
+          const lastIdx = getLastCaretLineIdx();
+          const recIdx = Math.max(0, Math.min(lastIdx >= 0 ? lastIdx : nb.children.length - 1, nb.children.length - 1));
           const recLine = nb.children[recIdx];
           if (recLine && !isAtomicBlock(recLine)) {
             const recTarget = recLine.getAttribute("data-block") === "todo" ? recLine.querySelector(".wn-todo-text") || recLine : recLine;
@@ -13122,1223 +16870,50 @@ ${clipMd}` : clipMd;
             range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
           }
         }
-        if (mod && !e.altKey) {
-          const k = e.key.toLowerCase();
-          if (k === "a" && !e.shiftKey) {
-            e.preventDefault();
-            e.stopPropagation();
-            selectAllEditorContents();
-            return;
-          }
-          if (k === "f") {
-            e.preventDefault();
-            e.stopPropagation();
-            const pre = range && !range.collapsed ? range.toString().replace(/\u200B/g, "").split("\n")[0].trim() : "";
-            findApi?.open({ showReplace: false, prefill: pre });
-            return;
-          }
-          if (k === "h" && !e.shiftKey) {
-            e.preventDefault();
-            e.stopPropagation();
-            const pre = range && !range.collapsed ? range.toString().replace(/\u200B/g, "").split("\n")[0].trim() : "";
-            findApi?.open({ showReplace: true, prefill: pre });
-            return;
-          }
-          if (k === "d" && !e.shiftKey) {
-            e.preventDefault();
-            e.stopPropagation();
-            findApi?.handleCtrlD();
-            return;
-          }
-          if (e.key === "\\" || e.code === "Backslash") {
-            e.preventDefault();
-            e.stopPropagation();
-            pushHistory(true);
-            clearSelectionInEditor(nb, persist);
-            return;
-          }
-          if (k === "k" && e.shiftKey && range) {
-            const curLine = getLineOfNode(nb, range.startContainer);
-            if (curLine) {
-              e.preventDefault();
-              e.stopPropagation();
-              pushHistory(true);
-              if (nb.children.length <= 1) {
-                const fresh = createLineElement("");
-                curLine.replaceWith(fresh);
-                placeCaretInside(fresh, false);
-              } else {
-                const nextFocus = curLine.nextElementSibling || curLine.previousElementSibling;
-                curLine.remove();
-                if (nextFocus && !isAtomicBlock(nextFocus)) {
-                  placeCaretInside(nextFocus.getAttribute("data-block") === "todo" ? nextFocus.querySelector(".wn-todo-text") || nextFocus : nextFocus, false);
-                } else {
-                  const tail = ensureTrailingEditableLine();
-                  placeCaretInside(tail, false);
-                }
-              }
-              persist(true);
-              return;
-            }
-          }
-          if (e.key === "Enter" && !e.shiftKey && range) {
-            const curLine = getLineOfNode(nb, range.startContainer);
-            if (curLine) {
-              e.preventDefault();
-              e.stopPropagation();
-              const curTok = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.(".wn-lp-token.is-src");
-              if (curTok) collapseTokenEl(curTok);
-              pushHistory(true);
-              const blank = createLineElement("");
-              curLine.after(blank);
-              deactivateInactiveLines(nb, blank);
-              blank.classList.add("is-active");
-              recordCaretLine(blank, { offset: 0, atEnd: false });
-              placeCaretInside(blank, false);
-              persist(true);
-              return;
-            }
-          }
-          if (k === "b") {
-            e.preventDefault();
-            toggleInlineToken(nb, "bold", persist);
-            return;
-          }
-          if (k === "i") {
-            e.preventDefault();
-            toggleInlineToken(nb, "italic", persist);
-            return;
-          }
-          if (k === "e") {
-            e.preventDefault();
-            toggleInlineToken(nb, "code", persist);
-            return;
-          }
-          if (k === "m") {
-            e.preventDefault();
-            toggleInlineToken(nb, "math", persist);
-            return;
-          }
-          if (k === "s" && e.shiftKey) {
-            e.preventDefault();
-            toggleInlineToken(nb, "strike", persist);
-            return;
-          }
-          if (k === "h" && e.shiftKey) {
-            e.preventDefault();
-            toggleInlineToken(nb, "highlight", persist);
-            return;
-          }
-          if (["1", "2", "3", "0"].includes(k) && range) {
-            const line2 = getLineOfNode(nb, range.startContainer);
-            if (line2) {
-              e.preventDefault();
-              line2.setAttribute("data-block", k === "0" ? "p" : `h${k}`);
-              persist();
-              return;
-            }
-          }
-        }
-        if (!range) return;
-        if (!e.isComposing && (e.key === "Backspace" || e.key === "Delete")) {
-          const startNode = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
-          const endNode = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
-          const startDelimiter = startNode?.closest?.(".wn-d-open, .wn-d-close");
-          const endDelimiter = endNode?.closest?.(".wn-d-open, .wn-d-close");
-          if (startDelimiter && startDelimiter === endDelimiter) {
-            const token = startDelimiter.closest(".wn-lp-token.is-src");
-            if (token) {
-              e.preventDefault();
-              e.stopPropagation();
-              pushHistory(true);
-              unwrapInlineToken(token, startDelimiter.classList.contains("wn-d-open"), persist);
-              return;
-            }
-          }
-          const startPrefix = startNode?.closest?.(".wn-block-prefix");
-          const endPrefix = endNode?.closest?.(".wn-block-prefix");
-          if (startPrefix && startPrefix === endPrefix && !range.collapsed && range.toString() === startPrefix.textContent) {
-            const line2 = getLineOfNode(nb, startPrefix);
-            if (line2) {
-              e.preventDefault();
-              e.stopPropagation();
-              pushHistory(true);
-              startPrefix.textContent = "";
-              applyBlockPrefixEdit(line2, startPrefix);
-              persist(true);
-              return;
-            }
-          }
-        }
-        if (e.altKey && !mod && !e.isComposing && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-          const curLine = getLineOfNode(nb, range.startContainer);
-          if (curLine) {
-            const curTok = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.(".wn-lp-token.is-src");
-            if (curTok) collapseTokenEl(curTok);
-            const caretSnap = captureCaretPosition();
-            if (e.shiftKey) {
-              if (!isAtomicBlock(curLine)) {
-                e.preventDefault();
-                e.stopPropagation();
-                pushHistory(true);
-                const dup = createLineElement(serializeLineToMarkdown(curLine));
-                if (e.key === "ArrowUp") curLine.before(dup);
-                else curLine.after(dup);
-                const newIdx = Array.prototype.indexOf.call(nb.children, dup);
-                restoreCaretPosition({ lineIdx: newIdx, offset: caretSnap.offset, atEnd: caretSnap.atEnd });
-                persist(true);
-                return;
-              }
-            } else {
-              const sib = e.key === "ArrowUp" ? curLine.previousElementSibling : curLine.nextElementSibling;
-              if (sib) {
-                e.preventDefault();
-                e.stopPropagation();
-                pushHistory(true);
-                if (e.key === "ArrowUp") sib.before(curLine);
-                else sib.after(curLine);
-                const newIdx = Array.prototype.indexOf.call(nb.children, curLine);
-                restoreCaretPosition({ lineIdx: newIdx, offset: caretSnap.offset, atEnd: caretSnap.atEnd });
-                persist(true);
-                return;
-              }
-            }
-          }
-        }
-        if ((e.key === "Backspace" || e.key === "Delete") && !range.collapsed && !e.isComposing) {
-          const sTokBody = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.(".wn-tok-body");
-          const eTokBody = (range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement)?.closest?.(".wn-tok-body");
-          if (sTokBody && sTokBody === eTokBody) {
-            const tok = sTokBody.closest(".wn-lp-token.is-src");
-            const kind = tok?.getAttribute("data-kind");
-            const spec = kind ? TOKEN_SPEC[kind] : null;
-            if (tok && spec) {
-              e.preventDefault();
-              pushHistory(true);
-              range.deleteContents();
-              const remainingClean = sTokBody.textContent.replace(/\u200B/g, "");
-              if (!remainingClean) {
-                sTokBody.textContent = "​";
-                tok.setAttribute("data-md", spec.open + spec.close);
-                placeCaretInside(sTokBody, true);
-              } else {
-                tok.setAttribute("data-md", spec.open + remainingClean + spec.close);
-                const nr = document.createRange();
-                nr.setStart(range.startContainer, Math.min(range.startOffset, range.startContainer.textContent?.length ?? range.startContainer.childNodes.length));
-                nr.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nr);
-              }
-              if (kind === "mathblk") syncMathBlockLivePreview(tok);
-              persist(true);
-              return;
-            }
-          }
-          if (selectionTouchesUneditableOrMultiLine(nb, range)) {
-            e.preventDefault();
-            deleteNonCollapsedSelectionSafely2(range);
-            return;
-          }
-        }
-        if (!mod && !e.altKey && !e.isComposing && !range.collapsed && e.key.length === 1 && selectionTouchesUneditableOrMultiLine(nb, range)) {
-          deleteNonCollapsedSelectionSafely2(range);
-          sel = getShadowSelection2();
-          range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
-          if (!range) return;
-        }
-        const activeTok = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.(".wn-lp-token.is-src");
-        if (activeTok && !e.isComposing) {
-          const kind = activeTok.getAttribute("data-kind");
-          const spec = kind ? TOKEN_SPEC[kind] : null;
-          const body = activeTok.querySelector(".wn-tok-body");
-          if (!body) {
-            if (e.key === "Backspace" || e.key === "Delete") {
-              e.preventDefault();
-              cleanupZombieTokens(nb);
-              persist(true);
-              return;
-            }
-          } else if (spec && range.collapsed) {
-            const innerClean = body.textContent.replace(/\u200B/g, "");
-            const activeTokNode = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
-            const activeDelimiter = activeTokNode?.closest?.(".wn-d-open, .wn-d-close");
-            if (activeDelimiter) {
-              if (e.key === "Enter") e.preventDefault();
-              return;
-            }
-            const headR = document.createRange();
-            headR.selectNodeContents(body);
-            headR.setEnd(range.startContainer, range.startOffset);
-            const atStart = headR.toString().replace(/\u200B/g, "").length === 0;
-            const tailR = document.createRange();
-            tailR.selectNodeContents(body);
-            tailR.setStart(range.endContainer, range.endOffset);
-            const atEnd = tailR.toString().replace(/\u200B/g, "").length === 0;
-            if (innerClean.length === 1 && (e.key === "Backspace" && !atStart || e.key === "Delete" && !atEnd)) {
-              e.preventDefault();
-              pushHistory(true);
-              body.textContent = "​";
-              activeTok.setAttribute("data-md", spec.open + spec.close);
-              if (kind === "mathblk") syncMathBlockLivePreview(activeTok);
-              placeCaretInside(body, true);
-              persist(true);
-              return;
-            }
-            if (kind === "math" && (e.key === "$" || e.key === "￥") && !mod && !e.altKey && innerClean.length === 0) {
-              e.preventDefault();
-              activeTok.setAttribute("data-kind", "mathblk");
-              activeTok.setAttribute("data-md", "$$$$");
-              const dOpen = activeTok.querySelector(".wn-d-open");
-              const dClose = activeTok.querySelector(".wn-d-close");
-              if (dOpen) dOpen.textContent = "$$";
-              if (dClose) dClose.textContent = "$$";
-              syncMathBlockLivePreview(activeTok);
-              placeCaretInside(body, true);
-              return;
-            }
-            if ((e.key === "Backspace" || e.key === "Delete") && innerClean.length === 0) {
-              e.preventDefault();
-              if (kind === "mathblk") {
-                activeTok.setAttribute("data-kind", "math");
-                activeTok.setAttribute("data-md", "$$");
-                const dOpen = activeTok.querySelector(".wn-d-open");
-                const dClose = activeTok.querySelector(".wn-d-close");
-                if (dOpen) dOpen.textContent = "$";
-                if (dClose) dClose.textContent = "$";
-                syncMathBlockLivePreview(activeTok);
-                placeCaretInside(body, true);
-                return;
-              }
-              const curLine = getLineOfNode(nb, activeTok);
-              const prev = activeTok.previousSibling;
-              const next = activeTok.nextSibling;
-              activeTok.remove();
-              if (prev && prev.nodeType === 3) {
-                const nr = document.createRange();
-                nr.setStart(prev, prev.textContent.length);
-                nr.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nr);
-              } else if (next && next.nodeType === 3) {
-                const nr = document.createRange();
-                nr.setStart(next, 0);
-                nr.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nr);
-              } else if (curLine) {
-                if (!getLineText(curLine) && !curLine.querySelector("img, .wn-lp-token")) {
-                  curLine.innerHTML = "<br>";
-                }
-                placeCaretInside(curLine, false);
-              }
-              persist(true);
-              return;
-            }
-            if (innerClean.length > 0 && (e.key === "Backspace" && atStart || e.key === "Delete" && atEnd)) {
-              e.preventDefault();
-              pushHistory(true);
-              unwrapInlineToken(activeTok, e.key === "Backspace", persist);
-              return;
-            }
-            if (kind === "mathblk" && e.key === "Enter" && e.shiftKey) {
-              e.preventDefault();
-              const brNode = document.createTextNode(" \\\\ ");
-              range.insertNode(brNode);
-              const nr = document.createRange();
-              nr.setStartAfter(brNode);
-              nr.collapse(true);
-              sel.removeAllRanges();
-              sel.addRange(nr);
-              activeTok.setAttribute("data-md", "$$" + body.textContent.replace(/\u200B/g, "") + "$$");
-              syncMathBlockLivePreview(activeTok);
-              persist(true);
-              return;
-            }
-            if (kind === "mathblk" && e.key === "Enter" && !e.shiftKey && innerClean.length > 0) {
-              e.preventDefault();
-              const curLine = getLineOfNode(nb, activeTok);
-              collapseTokenEl(activeTok);
-              if (curLine) {
-                const nextLine = createLineElement("");
-                curLine.after(nextLine);
-                deactivateInactiveLines(nb, nextLine);
-                nextLine.classList.add("is-active");
-                recordCaretLine(nextLine);
-                placeCaretInside(nextLine, false);
-              }
-              persist(true);
-              return;
-            }
-            if (e.key === "ArrowLeft" && atStart) {
-              e.preventDefault();
-              const dOpen = activeTok.querySelector(".wn-d-open");
-              if (dOpen) placeCaretInside(dOpen, true);
-              else exitActiveTokenLeft(activeTok, nb, () => persist(true));
-              return;
-            }
-            if (e.key === "Tab" && !e.shiftKey) {
-              e.preventDefault();
-              if (tryJumpOverClosingPair(range, sel, body)) {
-                syncLastCaretFromSelection();
-                return;
-              }
-              exitActiveToken(activeTok, nb, () => persist(true));
-              return;
-            }
-            const closeCh = spec.close[0];
-            const closeMatchesKey = e.key === closeCh || closeCh === "$" && e.key === "￥";
-            const exitedByCloseChar = closeMatchesKey && atEnd && innerClean.length > 0 && !mod && !e.altKey;
-            if (e.key === "ArrowRight" && atEnd) {
-              e.preventDefault();
-              const dClose = activeTok.querySelector(".wn-d-close");
-              if (dClose) placeCaretInside(dClose, false);
-              else exitActiveToken(activeTok, nb, () => persist(true));
-              return;
-            }
-            if (exitedByCloseChar) {
-              e.preventDefault();
-              exitActiveToken(activeTok, nb, () => persist(true));
-              if (exitedByCloseChar && spec.close.length > 1) {
-                pendingCloseChars = { ch: closeCh, remaining: spec.close.length - 1, ts: Date.now() };
-              }
-              return;
-            }
-          }
-        }
+        const tokenRes = handleShortcutsAndTokenKeydown(e, { mod, kLow, sel, range });
+        if (tokenRes.handled) return;
+        sel = tokenRes.sel;
+        range = tokenRes.range;
+        const activeTok = tokenRes.activeTok;
         const line = getLineOfNode(nb, range.startContainer);
         if (!line || e.isComposing) return;
         const blk = line.getAttribute("data-block") || "p";
-        if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !e.shiftKey && range.collapsed) {
-          const sibling = e.key === "ArrowDown" ? line.nextElementSibling : line.previousElementSibling;
-          if (sibling && isAtomicBlock(sibling)) {
-            e.preventDefault();
-            clearAtomicSelections();
-            const targetSel = sibling.getAttribute("data-block") === "image" ? sibling.querySelector(".wn-img-item") || sibling : sibling;
-            targetSel.classList.add("is-selected");
-            sel.removeAllRanges();
-            return;
-          }
-        }
-        if (e.key === "Tab") {
-          e.preventDefault();
-          if (!e.shiftKey && tryJumpOverClosingPair(range, sel, line)) {
-            syncLastCaretFromSelection();
-            return;
-          }
-          if (blk === "ul" || blk === "ol" || blk === "todo") {
-            let ind = Number(line.getAttribute("data-indent") || 0);
-            ind = e.shiftKey ? Math.max(0, ind - 1) : Math.min(3, ind + 1);
-            line.setAttribute("data-indent", String(ind));
-            line.style.setProperty("--indent", String(ind));
-            if (blk === "ol" || blk === "ul" || blk === "todo") renumberOrderedLists(nb);
-            syncBlockSourcePrefix(line, true);
-            persist(true);
-            return;
-          }
-          if (!e.shiftKey) {
-            if (!range.collapsed) range.deleteContents();
-            const tabNode = document.createTextNode("  ");
-            range.insertNode(tabNode);
-            const nr = document.createRange();
-            nr.setStartAfter(tabNode);
-            nr.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(nr);
-            persist(true);
-          } else if (range.collapsed && range.startContainer.nodeType === 3) {
-            const tn = range.startContainer;
-            const off = range.startOffset;
-            const before = tn.textContent.slice(0, off);
-            const rm = before.endsWith("  ") ? 2 : before.endsWith(" ") ? 1 : 0;
-            if (rm > 0) {
-              tn.textContent = tn.textContent.slice(0, off - rm) + tn.textContent.slice(off);
-              const nr = document.createRange();
-              nr.setStart(tn, off - rm);
-              nr.collapse(true);
-              sel.removeAllRanges();
-              sel.addRange(nr);
-              persist(true);
-            }
-          }
-          return;
-        }
-        if (!activeTok && e.key === "Backspace" && range.collapsed) {
-          if (range.startContainer.nodeType === 1) {
-            const elNode = range.startContainer;
-            const off = range.startOffset;
-            if (off > 0) {
-              let prevChild = elNode.childNodes[off - 1];
-              while (prevChild && prevChild.nodeType === 3 && /^\u200B*$/.test(prevChild.textContent)) {
-                const p = prevChild.previousSibling;
-                prevChild.remove();
-                prevChild = p;
-              }
-              if (prevChild && prevChild.nodeType === 1 && prevChild.classList?.contains("wn-lp-token")) {
-                e.preventDefault();
-                const expanded = expandTokenEl(prevChild);
-                placeCaretInside(expanded.querySelector(".wn-tok-body") || expanded, true);
-                return;
-              }
-              if (prevChild && prevChild.nodeType === 3 && prevChild.textContent.length > 0) {
-                const nr = document.createRange();
-                nr.setStart(prevChild, prevChild.textContent.length);
-                nr.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nr);
-              }
-            }
-          }
-          const curRange = sel.rangeCount > 0 ? sel.getRangeAt(0) : range;
-          if (curRange.startContainer.nodeType === 3) {
-            const tn = curRange.startContainer;
-            const off = curRange.startOffset;
-            const before = tn.textContent.slice(0, off);
-            if (before.length > 0 && /^\u200B+$/.test(before)) {
-              tn.textContent = tn.textContent.slice(off);
-              const prevSib = tn.previousSibling;
-              if (prevSib && prevSib.nodeType === 1 && prevSib.classList?.contains("wn-lp-token")) {
-                e.preventDefault();
-                if (tn.textContent === "") tn.remove();
-                const expanded = expandTokenEl(prevSib);
-                placeCaretInside(expanded.querySelector(".wn-tok-body") || expanded, true);
-                return;
-              } else if (prevSib && prevSib.nodeType === 3 && prevSib.textContent.length > 0) {
-                if (tn.textContent === "") tn.remove();
-                const nr = document.createRange();
-                nr.setStart(prevSib, prevSib.textContent.length);
-                nr.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nr);
-              } else {
-                const nr = document.createRange();
-                nr.setStart(tn, 0);
-                nr.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nr);
-              }
-            } else if (before.endsWith("​")) {
-              const mZ = before.match(/\u200B+$/);
-              const zLen = mZ ? mZ[0].length : 0;
-              if (zLen > 0) {
-                tn.textContent = tn.textContent.slice(0, off - zLen) + tn.textContent.slice(off);
-                const nr = document.createRange();
-                nr.setStart(tn, off - zLen);
-                nr.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nr);
-              }
-            } else if (off === 0 && tn.previousSibling && tn.previousSibling.nodeType === 1 && tn.previousSibling.classList?.contains("wn-lp-token")) {
-              e.preventDefault();
-              const expanded = expandTokenEl(tn.previousSibling);
-              placeCaretInside(expanded.querySelector(".wn-tok-body") || expanded, true);
-              return;
-            }
-          }
-          const checkR = sel.rangeCount > 0 ? sel.getRangeAt(0) : curRange;
-          if (blk === "p") {
-            const preLineR = document.createRange();
-            preLineR.selectNodeContents(line);
-            preLineR.setEnd(checkR.startContainer, checkR.startOffset);
-            if (preLineR.toString().replace(/\u200B/g, "").length === 0) {
-              const prevLine = line.previousElementSibling;
-              if (prevLine) {
-                if (isAtomicBlock(prevLine)) {
-                  e.preventDefault();
-                  if (prevLine.getAttribute("data-block") === "hr") {
-                    pushHistory(true);
-                    prevLine.remove();
-                    persist(true);
-                    return;
-                  }
-                  const isCurEmpty = !getLineText(line).trim() && !line.querySelector("img, .wn-lp-token");
-                  if (isCurEmpty && nb.children.length > 1) {
-                    pushHistory(true);
-                    line.remove();
-                    persist(true);
-                  }
-                  clearAtomicSelections();
-                  const targetSel = prevLine.getAttribute("data-block") === "image" ? prevLine.querySelector(".wn-img-item") || prevLine : prevLine;
-                  targetSel.classList.add("is-selected");
-                  sel.removeAllRanges();
-                  return;
-                }
-                const prevRoot = prevLine.getAttribute("data-block") === "todo" ? prevLine.querySelector(".wn-todo-text") || prevLine : prevLine;
-                const prevLast = getMeaningfulBoundaryChild(prevRoot, true);
-                if (prevLast && prevLast.nodeType === 1 && prevLast.classList?.contains("wn-lp-token")) {
-                  e.preventDefault();
-                  pushHistory(true);
-                  const marker = document.createTextNode("​");
-                  prevRoot.appendChild(marker);
-                  while (line.firstChild) {
-                    if (line.firstChild.nodeName === "BR" && !line.firstChild.nextSibling) {
-                      line.firstChild.remove();
-                      break;
-                    }
-                    prevRoot.appendChild(line.firstChild);
-                  }
-                  line.remove();
-                  const nr = document.createRange();
-                  nr.setStart(marker, 1);
-                  nr.collapse(true);
-                  sel.removeAllRanges();
-                  sel.addRange(nr);
-                  persist(true);
-                  return;
-                }
-              }
-            }
-          }
-        }
-        if (!activeTok && e.key === "Delete" && range.collapsed) {
-          const targetRoot = blk === "todo" ? line.querySelector(".wn-todo-text") || line : line;
-          if (range.startContainer.nodeType === 3) {
-            const tn = range.startContainer;
-            const off = range.startOffset;
-            const after = tn.textContent.slice(off);
-            if (after.length > 0 && /^\u200B+$/.test(after)) {
-              tn.textContent = tn.textContent.slice(0, off);
-              const nextSib = tn.nextSibling;
-              if (nextSib && nextSib.nodeType === 1 && nextSib.classList?.contains("wn-lp-token")) {
-                e.preventDefault();
-                if (tn.textContent === "") tn.remove();
-                const expanded = expandTokenEl(nextSib);
-                placeCaretInside(expanded.querySelector(".wn-tok-body") || expanded, false);
-                return;
-              }
-            } else if (after.startsWith("​")) {
-              const mZ = after.match(/^\u200B+/);
-              const zLen = mZ ? mZ[0].length : 0;
-              if (zLen > 0) {
-                tn.textContent = tn.textContent.slice(0, off) + tn.textContent.slice(off + zLen);
-                const nr = document.createRange();
-                nr.setStart(tn, off);
-                nr.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nr);
-              }
-            } else if (off === tn.textContent.length && tn.nextSibling && tn.nextSibling.nodeType === 1 && tn.nextSibling.classList?.contains("wn-lp-token")) {
-              e.preventDefault();
-              const expanded = expandTokenEl(tn.nextSibling);
-              placeCaretInside(expanded.querySelector(".wn-tok-body") || expanded, false);
-              return;
-            }
-          } else if (range.startContainer.nodeType === 1) {
-            const elNode = range.startContainer;
-            const off = range.startOffset;
-            let nextChild = elNode.childNodes[off];
-            while (nextChild && nextChild.nodeType === 3 && /^\u200B*$/.test(nextChild.textContent)) {
-              const n = nextChild.nextSibling;
-              nextChild.remove();
-              nextChild = n;
-            }
-            if (nextChild && nextChild.nodeType === 1 && nextChild.classList?.contains("wn-lp-token")) {
-              e.preventDefault();
-              const expanded = expandTokenEl(nextChild);
-              placeCaretInside(expanded.querySelector(".wn-tok-body") || expanded, false);
-              return;
-            }
-          }
-          const curDelR = sel.rangeCount > 0 ? sel.getRangeAt(0) : range;
-          const postLineR = document.createRange();
-          postLineR.selectNodeContents(targetRoot);
-          postLineR.setStart(curDelR.startContainer, curDelR.startOffset);
-          if (postLineR.toString().replace(/\u200B/g, "").length === 0) {
-            const nextLine = line.nextElementSibling;
-            if (nextLine) {
-              if (isAtomicBlock(nextLine)) {
-                e.preventDefault();
-                if (nextLine.getAttribute("data-block") === "hr") {
-                  pushHistory(true);
-                  nextLine.remove();
-                  persist(true);
-                  return;
-                }
-                const isCurEmpty = !getLineText(targetRoot).trim() && !targetRoot.querySelector("img, .wn-lp-token");
-                if (isCurEmpty && nb.children.length > 1) {
-                  pushHistory(true);
-                  line.remove();
-                  persist(true);
-                }
-                clearAtomicSelections();
-                const targetSel = nextLine.getAttribute("data-block") === "image" ? nextLine.querySelector(".wn-img-item") || nextLine : nextLine;
-                targetSel.classList.add("is-selected");
-                sel.removeAllRanges();
-                return;
-              }
-              const nextRoot = nextLine.getAttribute("data-block") === "todo" ? nextLine.querySelector(".wn-todo-text") || nextLine : nextLine;
-              const nextFirst = getMeaningfulBoundaryChild(nextRoot, false);
-              if (nextFirst && nextFirst.nodeType === 1 && nextFirst.classList?.contains("wn-lp-token")) {
-                e.preventDefault();
-                pushHistory(true);
-                if (targetRoot.childNodes.length === 1 && targetRoot.firstChild.nodeName === "BR") targetRoot.innerHTML = "";
-                const marker = document.createTextNode("​");
-                targetRoot.appendChild(marker);
-                while (nextRoot.firstChild) {
-                  if (nextRoot.firstChild.nodeName === "BR" && !nextRoot.firstChild.nextSibling) {
-                    nextRoot.firstChild.remove();
-                    break;
-                  }
-                  targetRoot.appendChild(nextRoot.firstChild);
-                }
-                nextLine.remove();
-                const nr = document.createRange();
-                nr.setStart(marker, 1);
-                nr.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nr);
-                persist(true);
-                return;
-              }
-            }
-          }
-        }
-        const rangeNodeForBlock = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
-        const inBlockPrefix = !!rangeNodeForBlock?.closest?.(".wn-block-prefix");
-        if (e.key === "Backspace" && range.collapsed && blk !== "p" && !inBlockPrefix) {
-          const targetRoot = blk === "todo" ? line.querySelector(".wn-todo-text") || line : line;
-          const preR = document.createRange();
-          preR.selectNodeContents(targetRoot);
-          const sourcePrefix = line.querySelector(":scope > .wn-block-prefix");
-          if (sourcePrefix && targetRoot === line) preR.setStartAfter(sourcePrefix);
-          preR.setEnd(range.startContainer, range.startOffset);
-          if (preR.toString().replace(/\u200B/g, "").length === 0) {
-            e.preventDefault();
-            const ind = Number(line.getAttribute("data-indent") || 0);
-            if ((blk === "ul" || blk === "ol" || blk === "todo") && ind > 0) {
-              line.setAttribute("data-indent", String(ind - 1));
-              line.style.setProperty("--indent", String(ind - 1));
-              renumberOrderedLists(nb);
-              syncBlockSourcePrefix(line, true);
-            } else if (blk === "todo") {
-              const txt = serializeInlineNodes(targetRoot);
-              const pLine = createLineElement(txt);
-              pLine.classList.add("is-active");
-              line.replaceWith(pLine);
-              placeCaretInside(pLine, false);
-            } else {
-              line.setAttribute("data-block", "p");
-              line.removeAttribute("data-ol-num");
-              line.removeAttribute("data-indent");
-              line.style.removeProperty("--indent");
-              syncBlockSourcePrefix(line, false);
-              placeCaretInside(line, false);
-              renumberOrderedLists(nb);
-            }
-            persist();
-            return;
-          }
-        }
-        if (e.key === "Enter" && !e.shiftKey) {
-          e.preventDefault();
-          if (activeTok) collapseTokenEl(activeTok);
-          const lineText = getLineText(blk === "todo" ? line.querySelector(".wn-todo-text") || line : line).trim();
-          const codeEnterM = blk === "p" ? matchFenceOpen(lineText) : null;
-          if (codeEnterM) {
-            pushHistory(true);
-            const codeEl = createCodeBlockElement({ lang: codeEnterM.lang, code: "", autoFocus: true });
-            line.replaceWith(codeEl);
-            wireCodeBlockCallbacks(codeEl);
-            ensureTrailingEditableLine();
-            persist(true);
-            return;
-          }
-          if (blk === "p" && isTableSeparatorLine(lineText)) {
-            const prevLine = line.previousElementSibling;
-            if (prevLine && (prevLine.getAttribute("data-block") || "p") === "p") {
-              const prevMd = serializeLineToMarkdown(prevLine);
-              if (prevMd.includes("|")) {
-                pushHistory(true);
-                const headers = splitTableRow(prevMd);
-                const aligns = splitTableRow(lineText).map(parseTableAlign);
-                const tblEl = createTableBlockElement({ headers, aligns, rows: [headers.map(() => "")] });
-                prevLine.replaceWith(tblEl);
-                line.remove();
-                ensureTrailingEditableLine();
-                const firstTd = tblEl.querySelector("tbody td") || tblEl.querySelector("th");
-                if (firstTd) focusTableCell(firstTd, false);
-                persist(true);
-                return;
-              }
-            }
-          }
-          if (!lineText && ["ul", "ol", "quote", "todo"].includes(blk)) {
-            const ind = Number(line.getAttribute("data-indent") || 0);
-            if ((blk === "ul" || blk === "ol" || blk === "todo") && ind > 0) {
-              line.setAttribute("data-indent", String(ind - 1));
-              line.style.setProperty("--indent", String(ind - 1));
-              renumberOrderedLists(nb);
-              syncBlockSourcePrefix(line, true);
-            } else {
-              const pLine = createLineElement("");
-              pLine.classList.add("is-active");
-              line.replaceWith(pLine);
-              placeCaretInside(pLine, false);
-              renumberOrderedLists(nb);
-            }
-            persist();
-            return;
-          }
-          const contentRoot = blk === "todo" ? line.querySelector(".wn-todo-text") || line : line;
-          const tailR = document.createRange();
-          tailR.selectNodeContents(contentRoot);
-          tailR.setStart(range.endContainer, range.endOffset);
-          const tailFrag = tailR.extractContents();
-          if (!contentRoot.textContent.replace(/\u200B/g, "") && !contentRoot.querySelector("img")) {
-            contentRoot.innerHTML = "<br>";
-          }
-          let nextLine;
-          if (blk === "ul") {
-            nextLine = createLineElement("- ");
-            const ind = line.getAttribute("data-indent") || "0";
-            nextLine.setAttribute("data-indent", ind);
-            nextLine.style.setProperty("--indent", ind);
-          } else if (blk === "ol") {
-            const nextNum = Number(line.getAttribute("data-ol-num") || "1") + 1;
-            nextLine = createLineElement(`${nextNum}. `);
-            const ind = line.getAttribute("data-indent") || "0";
-            nextLine.setAttribute("data-indent", ind);
-            nextLine.style.setProperty("--indent", ind);
-          } else if (blk === "todo") {
-            nextLine = createLineElement("- [ ] ");
-            const ind = line.getAttribute("data-indent") || "0";
-            nextLine.setAttribute("data-indent", ind);
-            nextLine.style.setProperty("--indent", ind);
-          } else if (blk === "quote") {
-            nextLine = createLineElement("> ");
-          } else {
-            nextLine = createLineElement("");
-          }
-          const nextTarget = nextLine.getAttribute("data-block") === "todo" ? nextLine.querySelector(".wn-todo-text") : nextLine;
-          if (tailFrag.textContent.replace(/\u200B/g, "") || tailFrag.querySelector?.("*")) {
-            nextTarget.innerHTML = "";
-            nextTarget.appendChild(tailFrag);
-          }
-          deactivateInactiveLines(nb, nextLine);
-          nextLine.classList.add("is-active");
-          line.after(nextLine);
-          if (blk === "ol" || blk === "ul" || blk === "todo") renumberOrderedLists(nb);
-          placeCaretInside(nextTarget, false);
-          recordCaretLine(nextLine, { offset: 0, atEnd: false });
-          requestAnimationFrame(() => {
-            const wrap = nb.closest(".nb-wrap");
-            if (!wrap) return;
-            const lr = nextLine.getBoundingClientRect();
-            const wr = wrap.getBoundingClientRect();
-            if (lr.bottom > wr.bottom - 14) {
-              wrap.scrollTop += lr.bottom - wr.bottom + 24;
-            } else if (lr.top < wr.top + 8) {
-              wrap.scrollTop -= wr.top - lr.top + 16;
-            }
-          });
-          persist(true);
-          return;
-        }
+        if (handleLineNavigationKeydown(e, {
+          nb,
+          sel,
+          range,
+          line,
+          blk,
+          clearAtomicSelections,
+          syncLastCaretFromSelection,
+          persist
+        })) return;
+        if (handleCollapsedDeleteKeydown(e, { sel, range, line, blk, activeTok })) return;
+        if (handleEnterKeydown(e, {
+          nb,
+          range,
+          line,
+          blk,
+          activeTok,
+          pushHistory,
+          persist,
+          ensureTrailingEditableLine,
+          wireCodeBlockCallbacks,
+          focusTableCell,
+          recordCaretLine
+        })) return;
         if (hostPrevented && !e.isComposing && (e.key === "Backspace" || e.key === "Delete")) {
           e.preventDefault();
           runNativeOrManualDelete(e.key === "Backspace", range);
         }
       });
-      function applyPastePayloadToEditor({ plain = "", html = "", imageFile = null } = {}, { plainOnly = false, targetRange = null, targetCell = null, targetLine = null } = {}) {
-        const resolveTargetRange = () => {
-          const selNow = getShadowSelection2();
-          if (targetRange && nb.contains(targetRange.commonAncestorContainer)) {
-            if (selNow) {
-              try {
-                selNow.removeAllRanges();
-                selNow.addRange(targetRange);
-              } catch (_) {
-              }
-            }
-            return targetRange;
-          }
-          if (selNow && selNow.rangeCount > 0 && nb.contains(selNow.getRangeAt(0).commonAncestorContainer)) {
-            return selNow.getRangeAt(0);
-          }
-          if (targetLine && targetLine.parentNode === nb && !isAtomicBlock(targetLine)) {
-            const tgt = targetLine.getAttribute("data-block") === "todo" ? targetLine.querySelector(".wn-todo-text") || targetLine : targetLine;
-            placeCaretInside(tgt, true);
-            const s2 = getShadowSelection2();
-            return s2 && s2.rangeCount > 0 ? s2.getRangeAt(0) : null;
-          }
-          return null;
-        };
-        const resolveSelectedAtomicLine = () => {
-          const selEl = nb.querySelector(".wn-table-block.is-selected, .wn-img-block.is-selected") || nb.querySelector(".wn-img-item.is-selected")?.closest(".wn-img-block");
-          return selEl && selEl.parentNode === nb ? selEl : null;
-        };
-        if (imageFile && !plainOnly) {
-          const rSnap = resolveTargetRange();
-          const curLineSnap = rSnap && nb.contains(rSnap.startContainer) ? getLineOfNode(nb, rSnap.startContainer) : targetLine && targetLine.parentNode === nb ? targetLine : resolveSelectedAtomicLine();
-          clearAtomicSelections();
-          compressImageBlob(imageFile).then((dataUrl) => storeImageDataUrl(dataUrl)).then((assetSrc) => {
-            pushHistory(true);
-            const imgLine = createLineElement(`![image](${assetSrc})`);
-            const afterLine = createLineElement("");
-            if (curLineSnap && curLineSnap.parentNode === nb) {
-              const isCurEmpty = !isAtomicBlock(curLineSnap) && !getLineText(curLineSnap).trim() && !curLineSnap.querySelector("img");
-              if (isCurEmpty) {
-                curLineSnap.replaceWith(imgLine);
-                imgLine.after(afterLine);
-              } else {
-                curLineSnap.after(imgLine);
-                imgLine.after(afterLine);
-              }
-            } else {
-              nb.appendChild(imgLine);
-              nb.appendChild(afterLine);
-            }
-            placeCaretInside(afterLine, false);
-            recordCaretLine(afterLine, { offset: 0, atEnd: false });
-            persist(true);
-          }).catch(() => showToast2(t2("editor.imgProcessFail")));
-          return true;
-        }
-        const rawHtml = plainOnly ? "" : html || "";
-        let rawText = plain || "";
-        const extracted = plainOnly ? null : extractMarkdownFromClipboardHtml(rawHtml, rawText);
-        if (extracted?.oversized) {
-          notifyOversizedTable(extracted.rows, extracted.cols);
-          return true;
-        }
-        if (extracted?.md) {
-          rawText = extracted.md;
-        }
-        if (typeof rawText === "string" && rawText.length > 0) {
-          let normalized = plainOnly ? rawText.replace(/\r\n?/g, "\n") : normalizeAiMarkdown2(rawText);
-          if (!plainOnly) {
-            let convertedPureTsv = false;
-            if (!extracted?.md && !/\|[\s\S]*\n\|?\s*:?-{2,}/.test(normalized)) {
-              const tsvTable = convertTsvToGfmTable(rawText);
-              if (tsvTable?.oversized) {
-                notifyOversizedTable(tsvTable.rows, tsvTable.cols);
-                return true;
-              }
-              if (typeof tsvTable === "string") {
-                normalized = tsvTable;
-                convertedPureTsv = true;
-              }
-            }
-            if (!convertedPureTsv && normalized.includes("	")) {
-              const embeddedTsv = convertEmbeddedTsvToGfmTables(normalized);
-              if (embeddedTsv?.oversized) {
-                notifyOversizedTable(embeddedTsv.rows, embeddedTsv.cols);
-                return true;
-              }
-              if (typeof embeddedTsv === "string") normalized = embeddedTsv;
-            }
-          }
-          if (!plainOnly && normalized.includes("![")) {
-            normalized = normalizeStandaloneImages(normalized);
-          }
-          const activeCell = targetCell && targetCell.isConnected ? targetCell : st.shadow?.activeElement?.closest ? st.shadow.activeElement.closest(".wn-tbl th, .wn-tbl td") : null;
-          if (activeCell && nb.contains(activeCell)) {
-            const pastedBlocks2 = plainOnly ? null : createBlockElementsFromMarkdown(normalized, { enforceLimit: true });
-            if (!plainOnly && !pastedBlocks2) return true;
-            pushHistory(true);
-            const isFullTablePaste = !plainOnly && pastedBlocks2 && pastedBlocks2.length >= 1 && pastedBlocks2.some((b) => b.getAttribute?.("data-block") === "table");
-            if (isFullTablePaste) {
-              const curTbl = activeCell.closest(".wn-table-block");
-              if (curTbl) {
-                let anchor = curTbl;
-                pastedBlocks2.forEach((el) => {
-                  anchor.after(el);
-                  anchor = el;
-                });
-                ensureTrailingEditableLine();
-                const newTbl = pastedBlocks2.find((b) => b.getAttribute?.("data-block") === "table");
-                const firstCell = newTbl?.querySelector("th, td");
-                if (firstCell) focusTableCell(firstCell, false);
-                persist(true);
-                return true;
-              }
-            }
-            const cellMd = escapeTableCellMd(normalized);
-            const selCell = getShadowSelection2();
-            const cellRange = targetRange && activeCell.contains(targetRange.commonAncestorContainer) ? targetRange : selCell && selCell.rangeCount > 0 && activeCell.contains(selCell.getRangeAt(0).commonAncestorContainer) ? selCell.getRangeAt(0) : null;
-            if (cellRange && selCell) {
-              if (!cellRange.collapsed) cellRange.deleteContents();
-              const tn = document.createTextNode(cellMd.replace(/<br>/gi, "\n"));
-              cellRange.insertNode(tn);
-              const nr = document.createRange();
-              nr.setStartAfter(tn);
-              nr.collapse(true);
-              selCell.removeAllRanges();
-              selCell.addRange(nr);
-            } else {
-              activeCell.textContent = activeCell.textContent.replace(/\u200B/g, "") + cellMd.replace(/<br>/gi, "\n");
-              placeCaretInside(activeCell, true);
-            }
-            activeCell.dataset.md = readTableCellMd(activeCell);
-            persist(true);
-            return true;
-          }
-          nb.focus({ preventScroll: true });
-          const selAtomicLine = resolveSelectedAtomicLine();
-          let range = resolveTargetRange();
-          const sel = getShadowSelection2();
-          if (range && range.startContainer === nb) {
-            const childEl = nb.children[Math.min(range.startOffset, Math.max(0, nb.children.length - 1))];
-            if (childEl && !isAtomicBlock(childEl)) {
-              const tgt = childEl.getAttribute("data-block") === "todo" ? childEl.querySelector(".wn-todo-text") || childEl : childEl;
-              placeCaretInside(tgt, false);
-              range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
-            } else {
-              range = null;
-            }
-          }
-          const activeMathTok = range ? (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.('.wn-lp-token.is-src[data-kind="mathblk"], .wn-lp-token.is-src[data-kind="math"]') : null;
-          if (activeMathTok) {
-            pushHistory(true);
-            if (range && !range.collapsed) range.deleteContents();
-            const mathBody = activeMathTok.querySelector(".wn-tok-body");
-            const mathKind = activeMathTok.getAttribute("data-kind");
-            if (mathBody) {
-              let pasteTex = normalized.trim();
-              if (pasteTex.startsWith("$$") && pasteTex.endsWith("$$") && pasteTex.length >= 4) {
-                pasteTex = pasteTex.slice(2, -2).trim();
-              } else if (pasteTex.startsWith("$") && pasteTex.endsWith("$") && pasteTex.length >= 2) {
-                pasteTex = pasteTex.slice(1, -1).trim();
-              }
-              pasteTex = pasteTex.replace(/\n+/g, " ");
-              const tn = document.createTextNode(pasteTex);
-              range.insertNode(tn);
-              const nr = document.createRange();
-              nr.setStartAfter(tn);
-              nr.collapse(true);
-              sel.removeAllRanges();
-              sel.addRange(nr);
-              const cleanInner = mathBody.textContent.replace(/\u200B/g, "");
-              const spec = TOKEN_SPEC[mathKind];
-              activeMathTok.setAttribute("data-md", spec.open + cleanInner + spec.close);
-              if (mathKind === "mathblk") syncMathBlockLivePreview(activeMathTok);
-              persist(true);
-              return true;
-            }
-          }
-          if (!normalized.includes("\n")) {
-            pushHistory(true);
-            clearAtomicSelections();
-            if (range && !range.collapsed) range.deleteContents();
-            let curLine2 = range && nb.contains(range.startContainer) ? getLineOfNode(nb, range.startContainer) : targetLine && targetLine.parentNode === nb ? targetLine : selAtomicLine;
-            if (curLine2 && isAtomicBlock(curLine2)) {
-              const nextEditable = focusEditableLineAfter(curLine2);
-              curLine2 = nextEditable;
-              range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
-            }
-            const isCurEmptyP = curLine2 && (curLine2.getAttribute("data-block") || "p") === "p" && !getLineText(curLine2).trim() && !curLine2.querySelector("img");
-            const isBlockMd = !plainOnly && (/^(?:#{1,6} |> |- \[([ xX])\] |- |\d+\. |---$|<small>)/.test(normalized.trim()) || !!parseImageRowLine(normalized.trim()));
-            if (isCurEmptyP && isBlockMd) {
-              const newEl = createLineElement(normalized);
-              newEl.classList.add("is-active");
-              curLine2.replaceWith(newEl);
-              recordCaretLine(newEl);
-              if (newEl.getAttribute("data-block") === "image") {
-                const afterLine = createLineElement("");
-                newEl.after(afterLine);
-                placeCaretInside(afterLine, false);
-              } else {
-                const target = newEl.getAttribute("data-block") === "todo" ? newEl.querySelector(".wn-todo-text") || newEl : newEl;
-                placeCaretInside(target, true);
-              }
-              persist(true);
-              return true;
-            }
-            if (range && nb.contains(range.startContainer) && curLine2 && !isAtomicBlock(curLine2)) {
-              const hasInlineMd = !plainOnly && new RegExp(INLINE_TOKEN_RE.source).test(normalized);
-              if (hasInlineMd) {
-                const frag = renderInlineTextToNodes(normalized);
-                const exitNode = document.createTextNode("​");
-                frag.appendChild(exitNode);
-                range.insertNode(frag);
-                const nr = document.createRange();
-                nr.setStart(exitNode, 1);
-                nr.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nr);
-              } else {
-                const textNode = document.createTextNode(normalized);
-                range.insertNode(textNode);
-                const nr = document.createRange();
-                nr.setStartAfter(textNode);
-                nr.collapse(true);
-                sel.removeAllRanges();
-                sel.addRange(nr);
-                if (!plainOnly) handleBlockAndInlineTriggers(null);
-              }
-            } else {
-              const lastLine = nb.lastElementChild;
-              if (lastLine && !isAtomicBlock(lastLine) && !isBlockMd) {
-                const target = lastLine.getAttribute("data-block") === "todo" ? lastLine.querySelector(".wn-todo-text") || lastLine : lastLine;
-                if (target.childNodes.length === 1 && target.firstChild.nodeName === "BR") target.innerHTML = "";
-                target.appendChild(plainOnly ? document.createTextNode(normalized) : renderInlineTextToNodes(normalized));
-                placeCaretInside(target, true);
-              } else {
-                const newLine = plainOnly ? createLineElement("") : createLineElement(normalized);
-                if (plainOnly) {
-                  newLine.innerHTML = "";
-                  newLine.appendChild(document.createTextNode(normalized));
-                }
-                nb.appendChild(newLine);
-                if (newLine.getAttribute("data-block") === "image") {
-                  const afterLine = createLineElement("");
-                  newLine.after(afterLine);
-                  placeCaretInside(afterLine, false);
-                } else {
-                  placeCaretInside(newLine.getAttribute("data-block") === "todo" ? newLine.querySelector(".wn-todo-text") || newLine : newLine, true);
-                }
-              }
-            }
-            syncLastCaretFromSelection();
-            persist(true);
-            return true;
-          }
-          const pastedBlocks = plainOnly ? normalized.split("\n").map((ln) => {
-            const p = createLineElement("");
-            if (ln) {
-              p.innerHTML = "";
-              p.appendChild(document.createTextNode(ln));
-            }
-            return p;
-          }) : createBlockElementsFromMarkdown(normalized, { enforceLimit: true });
-          if (!pastedBlocks) return true;
-          pushHistory(true);
-          clearAtomicSelections();
-          if (range && !range.collapsed && selectionTouchesUneditableOrMultiLine(nb, range)) {
-            deleteNonCollapsedSelectionSafely2(range, { skipHistory: true, skipPersist: true });
-            const selAfterDel = getShadowSelection2();
-            range = selAfterDel && selAfterDel.rangeCount > 0 ? selAfterDel.getRangeAt(0) : null;
-          } else if (range && !range.collapsed) {
-            range.deleteContents();
-          }
-          const hasStructuredPaste = !plainOnly && pastedBlocks.some((b) => isAtomicBlock(b));
-          const pasteLines = normalized.split("\n");
-          const curLine = range && nb.contains(range.startContainer) ? getLineOfNode(nb, range.startContainer) : targetLine && targetLine.parentNode === nb ? targetLine : selAtomicLine;
-          if (curLine && !isAtomicBlock(curLine) && !hasStructuredPaste && range && nb.contains(range.startContainer)) {
-            const blk = curLine.getAttribute("data-block") || "p";
-            const contentRoot = blk === "todo" ? curLine.querySelector(".wn-todo-text") || curLine : curLine;
-            const tailR = document.createRange();
-            tailR.selectNodeContents(contentRoot);
-            tailR.setStart(range.endContainer, range.endOffset);
-            const tailFrag = tailR.extractContents();
-            const hasTail = !!(tailFrag.textContent.replace(/\u200B/g, "") || tailFrag.querySelector?.("*"));
-            const headEmpty = !contentRoot.textContent.replace(/\u200B/g, "") && !contentRoot.querySelector("img");
-            let prevEl;
-            if (blk === "p" && headEmpty && !plainOnly) {
-              prevEl = createLineElement(pasteLines[0]);
-              curLine.replaceWith(prevEl);
-            } else {
-              if (pasteLines[0]) {
-                const brOnly = contentRoot.childNodes.length === 1 && contentRoot.firstChild.nodeName === "BR";
-                if (brOnly) contentRoot.innerHTML = "";
-                contentRoot.appendChild(plainOnly ? document.createTextNode(pasteLines[0]) : renderInlineTextToNodes(pasteLines[0]));
-              } else if (headEmpty) {
-                contentRoot.innerHTML = "<br>";
-              }
-              prevEl = curLine;
-            }
-            for (let i = 1; i < pasteLines.length; i++) {
-              let nl;
-              if (plainOnly) {
-                nl = createLineElement("");
-                if (pasteLines[i]) {
-                  nl.innerHTML = "";
-                  nl.appendChild(document.createTextNode(pasteLines[i]));
-                }
-              } else {
-                nl = createLineElement(pasteLines[i]);
-              }
-              prevEl.after(nl);
-              prevEl = nl;
-            }
-            const lastTarget = prevEl.getAttribute("data-block") === "todo" ? prevEl.querySelector(".wn-todo-text") || prevEl : prevEl;
-            deactivateInactiveLines(nb, prevEl);
-            prevEl.classList.add("is-active");
-            recordCaretLine(prevEl);
-            if (hasTail && !isAtomicBlock(prevEl)) {
-              if (lastTarget.childNodes.length === 1 && lastTarget.firstChild.nodeName === "BR") {
-                lastTarget.innerHTML = "";
-              }
-              const marker = document.createTextNode("​");
-              lastTarget.appendChild(marker);
-              lastTarget.appendChild(tailFrag);
-              const nr = document.createRange();
-              nr.setStart(marker, 1);
-              nr.collapse(true);
-              sel.removeAllRanges();
-              sel.addRange(nr);
-            } else if (!isAtomicBlock(prevEl)) {
-              placeCaretInside(lastTarget, true);
-            }
-            ensureTrailingEditableLine();
-            syncLastCaretFromSelection();
-          } else {
-            let lastEl = null;
-            const curEmpty = curLine && !isAtomicBlock(curLine) && !getLineText(curLine).trim() && !curLine.querySelector("img");
-            pastedBlocks.forEach((el, idx) => {
-              if (idx === 0 && curEmpty) {
-                curLine.replaceWith(el);
-              } else if (curLine && curLine.parentNode === nb) {
-                (lastEl || curLine).after(el);
-              } else if (lastEl && lastEl.parentNode === nb) {
-                lastEl.after(el);
-              } else {
-                nb.appendChild(el);
-              }
-              lastEl = el;
-            });
-            const tailEl = ensureTrailingEditableLine();
-            if (lastEl && !isAtomicBlock(lastEl)) {
-              placeCaretInside(lastEl.getAttribute("data-block") === "todo" ? lastEl.querySelector(".wn-todo-text") || lastEl : lastEl, true);
-            } else if (lastEl && lastEl.getAttribute("data-block") === "table") {
-              const firstCell = lastEl.querySelector("th, td");
-              if (firstCell) focusTableCell(firstCell, false);
-              else placeCaretInside(tailEl, false);
-            } else {
-              placeCaretInside(tailEl, false);
-            }
-            syncLastCaretFromSelection();
-          }
-          persist(true);
-          return true;
-        }
-        if (!plainOnly && rawHtml && rawHtml.includes("<img")) {
-          try {
-            const doc = new DOMParser().parseFromString(rawHtml, "text/html");
-            const img = doc?.querySelector?.("img[src]");
-            if (img && img.getAttribute("src")) {
-              const src = img.getAttribute("src");
-              const rSnap = resolveTargetRange();
-              const curLineSnap = rSnap && nb.contains(rSnap.startContainer) ? getLineOfNode(nb, rSnap.startContainer) : targetLine && targetLine.parentNode === nb ? targetLine : resolveSelectedAtomicLine();
-              clearAtomicSelections();
-              (src.startsWith("data:image/") ? Promise.resolve(src) : fetchImageAsCompressedDataUrl(src)).then((dataUrl) => storeImageDataUrl(dataUrl)).then((assetSrc) => {
-                pushHistory(true);
-                const imgLine = createLineElement(`![image](${assetSrc})`);
-                const afterLine = createLineElement("");
-                if (curLineSnap && curLineSnap.parentNode === nb) {
-                  curLineSnap.after(imgLine);
-                  imgLine.after(afterLine);
-                } else {
-                  nb.appendChild(imgLine);
-                  nb.appendChild(afterLine);
-                }
-                placeCaretInside(afterLine, false);
-                recordCaretLine(afterLine, { offset: 0, atEnd: false });
-                persist(true);
-              }).catch(() => showToast2(t2("editor.imgProcessFail")));
-              return true;
-            }
-          } catch (_) {
-          }
-        }
-        return false;
-      }
       nb.addEventListener("paste", (e) => {
         e.stopPropagation();
-        const t3 = e.target;
-        if (t3 && (t3.tagName === "INPUT" || t3.tagName === "TEXTAREA")) {
-          if (e.defaultPrevented && !t3.readOnly && !t3.disabled) {
+        const target = e.target;
+        if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+          if (e.defaultPrevented && !target.readOnly && !target.disabled) {
             const plain = e.clipboardData?.getData("text/plain") || "";
-            if (plain) insertPlainTextIntoControl(t3, plain);
+            if (plain) insertPlainTextIntoControl(target, plain);
           }
           return;
         }
@@ -14371,6 +16946,8 @@ ${clipMd}` : clipMd;
         setTimeout(() => {
           const menu = st.shadow?.querySelector("#wn-ctx-menu");
           if (menu && !menu.classList.contains("hidden")) return;
+          if (st.shadow?.activeElement === nb || nb.contains(st.shadow?.activeElement)) return;
+          allSel.clear();
           deactivateInactiveLines(nb);
           nb.querySelectorAll(".wn-lp-token.is-src").forEach(collapseTokenEl);
           if (serializeEditorToMarkdown(nb) !== (note.content || "")) {
@@ -14386,6 +16963,7 @@ ${clipMd}` : clipMd;
         const savedRange = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).cloneRange() : null;
         const clickedTblBlock = e.target?.closest ? e.target.closest(".wn-table-block") : null;
         const cellEl = (e.target?.closest ? e.target.closest(".wn-tbl th, .wn-tbl td") : null) || (clickedTblBlock ? clickedTblBlock.querySelector("th, td") : null);
+        const codeInput = e.target?.closest ? e.target.closest(".wn-code-input, .wn-code-lang") : null;
         const lineEl = e.target?.closest ? e.target.closest(".wn-line") : savedRange ? getLineOfNode(nb, savedRange.startContainer) : null;
         openRichContextMenu(e.clientX, e.clientY, {
           nb,
@@ -14395,6 +16973,7 @@ ${clipMd}` : clipMd;
           noteEl,
           note,
           cellEl,
+          codeInput,
           lineEl,
           focusTableCell,
           ensureTrailingEditableLine,
@@ -14406,136 +16985,20 @@ ${clipMd}` : clipMd;
           wireCodeBlockCallbacks
         });
       });
-      noteEl._wnAppendMarkdown = (mdSnippet) => {
-        const clean = (mdSnippet || "").trim();
-        if (!clean) return false;
-        const newLines = createBlockElementsFromMarkdown(clean, { enforceLimit: true });
-        if (!newLines || newLines.length === 0) return false;
-        pushHistory(true);
-        let lastInserted = null;
-        const isOnlyEmpty = nb.children.length === 1 && !isAtomicBlock(nb.firstChild) && !nb.firstChild.textContent.replace(/\u200B/g, "").trim() && !nb.firstChild.querySelector("img");
-        const refIdx = lastCaretPos && typeof lastCaretPos.lineIdx === "number" ? lastCaretPos.lineIdx : lastCaretLineIdx;
-        if (isOnlyEmpty) {
-          nb.innerHTML = "";
-          newLines.forEach((el) => nb.appendChild(el));
-          lastInserted = newLines[newLines.length - 1];
-          ensureTrailingEditableLine();
-          recordCaretLine(lastInserted, { atEnd: true });
-        } else if (refIdx >= 0 && refIdx < nb.children.length) {
-          const refLine = nb.children[refIdx];
-          const refEmpty = !isAtomicBlock(refLine) && !refLine.textContent.replace(/\u200B/g, "").trim() && !refLine.querySelector("img");
-          if (refEmpty) {
-            const frag = document.createDocumentFragment();
-            newLines.forEach((el) => frag.appendChild(el));
-            refLine.replaceWith(frag);
-            lastInserted = newLines[newLines.length - 1];
-            ensureTrailingEditableLine();
-            recordCaretLine(lastInserted, { atEnd: true });
-          } else if (isAtomicBlock(refLine)) {
-            let anchor = refLine;
-            newLines.forEach((el) => {
-              anchor.after(el);
-              anchor = el;
-            });
-            lastInserted = newLines[newLines.length - 1];
-            ensureTrailingEditableLine();
-            recordCaretLine(lastInserted, { atEnd: true });
-          } else {
-            const isSingleInline = !clean.includes("\n") && newLines.length === 1 && !isAtomicBlock(newLines[0]) && (newLines[0].getAttribute("data-block") || "p") === "p" && !newLines[0].querySelector('.wn-lp-token[data-kind="mathblk"]');
-            const { range, root } = buildRangeAtCaretPos(refLine, lastCaretPos);
-            if (isSingleInline) {
-              if (root.childNodes.length === 1 && root.firstChild.nodeName === "BR") {
-                root.innerHTML = "";
-                range.selectNodeContents(root);
-                range.collapse(true);
-              }
-              const pre = document.createRange();
-              pre.selectNodeContents(root);
-              pre.setEnd(range.startContainer, range.startOffset);
-              const beforeLen = pre.toString().replace(/\u200B/g, "").length;
-              const frag = renderInlineTextToNodes(clean);
-              const insertedLen = (frag.textContent || "").replace(/\u200B/g, "").length;
-              range.insertNode(frag);
-              const totalLen = (root.textContent || "").replace(/\u200B/g, "").length;
-              const nextOffset = Math.min(totalLen, beforeLen + insertedLen);
-              lastInserted = refLine;
-              ensureTrailingEditableLine();
-              const curIdx = Array.prototype.indexOf.call(nb.children, refLine);
-              lastCaretLineIdx = curIdx;
-              lastCaretPos = { lineIdx: curIdx, offset: nextOffset, atEnd: nextOffset >= totalLen };
-            } else {
-              const tailR = document.createRange();
-              tailR.selectNodeContents(root);
-              tailR.setStart(range.startContainer, range.startOffset);
-              const tailFrag = tailR.extractContents();
-              const hasHead = !!(root.textContent.replace(/\u200B/g, "") || root.querySelector("img, .wn-lp-token"));
-              const hasTail = !!(tailFrag.textContent.replace(/\u200B/g, "") || tailFrag.querySelector?.("*"));
-              if (!hasHead && hasTail) {
-                if (root.childNodes.length === 1 && root.firstChild.nodeName === "BR") root.innerHTML = "";
-                root.appendChild(tailFrag);
-                newLines.forEach((el) => refLine.before(el));
-                lastInserted = newLines[newLines.length - 1];
-                ensureTrailingEditableLine();
-                recordCaretLine(lastInserted, { atEnd: true });
-              } else if (hasHead && hasTail) {
-                let anchor = refLine;
-                newLines.forEach((el) => {
-                  anchor.after(el);
-                  anchor = el;
-                });
-                lastInserted = newLines[newLines.length - 1];
-                if (!isAtomicBlock(lastInserted) && (lastInserted.getAttribute("data-block") || "p") === "p" && !lastInserted.querySelector('.wn-lp-token[data-kind="mathblk"]')) {
-                  const liTarget = lastInserted;
-                  const beforeTailLen = (liTarget.textContent || "").replace(/\u200B/g, "").length;
-                  liTarget.appendChild(tailFrag);
-                  ensureTrailingEditableLine();
-                  const liIdx = Array.prototype.indexOf.call(nb.children, lastInserted);
-                  lastCaretLineIdx = liIdx;
-                  lastCaretPos = { lineIdx: liIdx, offset: beforeTailLen, atEnd: false };
-                } else {
-                  const tailLine = createLineElement("");
-                  tailLine.innerHTML = "";
-                  tailLine.appendChild(tailFrag);
-                  lastInserted.after(tailLine);
-                  ensureTrailingEditableLine();
-                  recordCaretLine(lastInserted, { atEnd: true });
-                }
-              } else {
-                if (!hasHead && !hasTail) {
-                  const frag = document.createDocumentFragment();
-                  newLines.forEach((el) => frag.appendChild(el));
-                  refLine.replaceWith(frag);
-                } else {
-                  let anchor = refLine;
-                  newLines.forEach((el) => {
-                    anchor.after(el);
-                    anchor = el;
-                  });
-                }
-                lastInserted = newLines[newLines.length - 1];
-                ensureTrailingEditableLine();
-                recordCaretLine(lastInserted, { atEnd: true });
-              }
-            }
-          }
-        } else {
-          newLines.forEach((el) => nb.appendChild(el));
-          lastInserted = newLines[newLines.length - 1];
-          ensureTrailingEditableLine();
-          recordCaretLine(lastInserted, { atEnd: true });
-        }
-        requestAnimationFrame(() => {
-          const wrap = nb.closest(".nb-wrap");
-          if (!wrap || !lastInserted) return;
-          const lr = lastInserted.getBoundingClientRect();
-          const wr = wrap.getBoundingClientRect();
-          if (lr.bottom > wr.bottom - 12) wrap.scrollTop += lr.bottom - wr.bottom + 24;
-          else if (lr.top < wr.top + 8) wrap.scrollTop -= wr.top - lr.top + 16;
-        });
-        persist(true);
-      };
+      noteEl._wnAppendMarkdown = createAppendMarkdownHandler({
+        nb,
+        pushHistory,
+        persist,
+        ensureTrailingEditableLine,
+        recordCaretLine,
+        buildRangeAtCaretPos,
+        getLastCaretLineIdx,
+        getLastCaretPos,
+        setLastCaret
+      });
       noteEl._wnDestroy = () => {
         editorAbort.abort();
+        caretHistory.dispose();
         if (wrapRo) {
           try {
             wrapRo.disconnect();
@@ -14618,7 +17081,6 @@ ${clipMd}` : clipMd;
     let toolbarState = { x: null, y: 20, min: true, vert: false, hidden: false };
     let onboardingPending = false;
     let onboardingDone = true;
-    let lastShadowPasteSeq = 0;
     function insertPlainTextIntoControl(ctrl, rawText) {
       if (!ctrl || ctrl.readOnly || ctrl.disabled || typeof rawText !== "string" || !rawText) return false;
       const isSingleLine = ctrl.tagName === "INPUT";
@@ -14641,7 +17103,7 @@ ${clipMd}` : clipMd;
       if (!sh || sh._wnClipShieldBound) return;
       sh._wnClipShieldBound = true;
       sh.addEventListener("paste", () => {
-        lastShadowPasteSeq += 1;
+        state.lastShadowPasteSeq += 1;
       }, true);
       sh.addEventListener("paste", (e) => {
         e.stopPropagation();
@@ -14652,9 +17114,11 @@ ${clipMd}` : clipMd;
         }
       });
       sh.addEventListener("copy", (e) => {
+        if (!e.defaultPrevented && (e.target?.tagName === "INPUT" || e.target?.tagName === "TEXTAREA")) state.lastShadowCopySeq += 1;
         e.stopPropagation();
       });
       sh.addEventListener("cut", (e) => {
+        if (!e.defaultPrevented && (e.target?.tagName === "INPUT" || e.target?.tagName === "TEXTAREA")) state.lastShadowCutSeq += 1;
         e.stopPropagation();
       });
     }
@@ -14673,7 +17137,6 @@ ${clipMd}` : clipMd;
     const isExtensionContextValid = () => !contextInvalidated && !!chrome?.runtime?.id;
     let hostCssReady = false;
     let cachedContentCssText = null;
-    let lastRenderedDrawingsKey = "";
     let scrollSyncRaf = null;
     const scrollContainerCache = /* @__PURE__ */ new Map();
     let isEraserDragging = false;
@@ -16691,7 +19154,7 @@ ${clipMd}` : clipMd;
       if (!inShadowHost && selectedFormulaEl && selectedFormulaEl.isConnected) {
         if (e.key === "Escape") {
           clearSelectedFormulaBox();
-        } else if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "c") {
+        } else if ((e.ctrlKey || e.metaKey) && !e.altKey && normalizeShortcutKey(e) === "c") {
           const sel = window.getSelection();
           if (!sel || sel.isCollapsed || sel.toString().trim().length === 0) {
             const parsed = extractFormulaTexFromElement2(selectedFormulaEl);
@@ -16709,33 +19172,14 @@ ${clipMd}` : clipMd;
           }
         }
       }
-      const shActive = inShadowHost ? shadow?.activeElement : null;
-      const isTextCtrl = !!(shActive && (shActive.tagName === "INPUT" || shActive.tagName === "TEXTAREA"));
-      const inShadowEditable = !!(shActive && (shActive.isContentEditable || isTextCtrl));
-      if (inShadowEditable && !(isTextCtrl && (shActive.readOnly || shActive.disabled))) {
-        const kLow = (e.key || "").toLowerCase();
-        const isModV = (e.ctrlKey || e.metaKey) && !e.altKey && kLow === "v";
-        const isShiftIns = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Insert";
-        if (isModV || isShiftIns) {
-          const seqSnap = lastShadowPasteSeq;
-          const plainOnly = !!(isModV && e.shiftKey);
-          const targetEl = shActive;
-          const noteEl = targetEl.closest ? targetEl.closest(".webnote-sticky") : null;
-          const cellSnap = targetEl.closest ? targetEl.closest(".wn-tbl th, .wn-tbl td") : null;
-          const sel = getShadowSelection2();
-          const rangeSnap = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).cloneRange() : null;
-          setTimeout(async () => {
-            if (lastShadowPasteSeq !== seqSnap) return;
-            if (!targetEl.isConnected) return;
-            if (targetEl.tagName === "INPUT" || targetEl.tagName === "TEXTAREA") {
-              const payload = await readRawClipboardPayload();
-              if (payload.plain) insertPlainTextIntoControl(targetEl, payload.plain);
-            } else if (noteEl && typeof noteEl._wnPasteFromClipboard === "function") {
-              await noteEl._wnPasteFromClipboard({ plainOnly, targetRange: rangeSnap, targetCell: cellSnap });
-            }
-          }, 25);
-        }
-      }
+      scheduleShadowClipboardKeydownFallback(e, {
+        st: state,
+        shActive: inShadowHost ? shadow?.activeElement : null,
+        inShadowHost,
+        getShadowSelection: getShadowSelection2,
+        readRawClipboardPayload,
+        insertPlainTextIntoControl
+      });
     }, { capture: true, signal: lifecycleSignal });
     document.addEventListener("contextmenu", (e) => {
       lastTarget = e.target;
@@ -17062,212 +19506,73 @@ ${clipMd}` : clipMd;
       notes.filter((n) => normUrl(n.url) === cur).forEach(renderNote);
       globalNotes.forEach(renderNote);
     }
-    function syncGlobalNotesFromStorage(newGlobals) {
-      const prevById = new Map(globalNotes.map((n) => [n.id, n]));
-      const pendingUpdates = [];
-      const nextGlobals = [];
-      (newGlobals || []).forEach((raw) => {
-        const migrated = migrateNote({ ...raw, scope: "global" });
-        const existing = prevById.get(migrated.id);
-        if (existing) {
-          nextGlobals.push(existing);
-          pendingUpdates.push({ existing, migrated });
-        } else {
-          nextGlobals.push(migrated);
-          pendingUpdates.push({ existing: migrated, migrated, isNew: true });
-        }
-      });
-      globalNotes = nextGlobals;
-      if (!shadow) {
-        pendingUpdates.forEach(({ existing, migrated, isNew }) => {
-          if (!isNew) Object.assign(existing, migrated);
-        });
-        return;
-      }
-      const activeIds = new Set(globalNotes.map((n) => n.id));
-      shadow.querySelectorAll('.webnote-sticky[data-scope="global"]').forEach((el) => {
-        const id = el.id.replace("note-", "");
-        if (!activeIds.has(id)) destroyNoteElement(el);
-      });
-      pendingUpdates.forEach(({ existing, migrated, isNew }) => {
-        const el = shadow.querySelector(`#note-${existing.id}`);
-        if (!el) {
-          if (!isNew) Object.assign(existing, migrated);
-          renderNote(existing);
-          applyPageNotesVisibility();
-        } else {
-          if (!el.contains(shadow.activeElement)) {
-            if (el._wnSyncExternal) el._wnSyncExternal(migrated);
-            else if (!isNew) Object.assign(existing, migrated);
-          }
-        }
-      });
-      updateSidebarList();
-      updateBadge();
-    }
-    function syncPageNotesFromStorage(newNotes) {
-      const prevById = new Map(notes.map((n) => [n.id, n]));
-      const pendingUpdates = [];
-      const nextNotes = [];
-      (newNotes || []).forEach((raw) => {
-        const migrated = migrateNote({ ...raw, scope: raw.scope || "page" });
-        const existing = prevById.get(migrated.id);
-        if (existing) {
-          nextNotes.push(existing);
-          pendingUpdates.push({ existing, migrated });
-        } else {
-          nextNotes.push(migrated);
-          pendingUpdates.push({ existing: migrated, migrated, isNew: true });
-        }
-      });
-      notes = nextNotes;
-      if (!shadow) {
-        pendingUpdates.forEach(({ existing, migrated, isNew }) => {
-          if (!isNew) Object.assign(existing, migrated);
-        });
-        return;
-      }
-      const cur = normUrl(location.href);
-      const curIdSet = /* @__PURE__ */ new Set();
-      pendingUpdates.forEach(({ existing, migrated, isNew }) => {
-        if (normUrl(existing.url) !== cur) {
-          if (!isNew) Object.assign(existing, migrated);
-          return;
-        }
-        curIdSet.add(existing.id);
-        const el = shadow.querySelector(`#note-${existing.id}`);
-        if (!el) {
-          if (!isNew) Object.assign(existing, migrated);
-          renderNote(existing);
-          applyPageNotesVisibility();
-        } else {
-          if (!el.contains(shadow.activeElement)) {
-            if (el._wnSyncExternal) el._wnSyncExternal(migrated);
-            else if (!isNew) Object.assign(existing, migrated);
-          }
-        }
-      });
-      shadow.querySelectorAll('.webnote-sticky[data-scope="page"]').forEach((el) => {
-        const id = el.id.replace("note-", "");
-        if (!curIdSet.has(id)) destroyNoteElement(el);
-      });
-      updateSidebarList();
-      updateBadge();
-    }
-    if (chrome?.storage?.onChanged) {
-      chrome.storage.onChanged.addListener((changes, area) => {
-        if (!isExtensionContextValid()) {
-          cleanupOnContextInvalidated();
-          return;
-        }
-        if (area !== "local") return;
-        if (changes.global_notes) {
-          syncGlobalNotesFromStorage(changes.global_notes.newValue || []);
-        }
-        if (changes.notes) {
-          syncPageNotesFromStorage(changes.notes.newValue || []);
-        }
-        if (changes.toolbarState && !isToolbarDragging) {
-          const next = changes.toolbarState.newValue;
-          if (next && typeof next === "object") {
-            toolbarState = { x: null, y: 20, min: true, vert: false, hidden: false, ...next };
-            applyToolbarStateToDOM(shadow?.querySelector("#webnote-drawbar"), { instant: true });
-          }
-        }
-        if (changes.rules) {
-          rules = changes.rules.newValue || { hiddenUrls: [] };
-          applyPageNotesVisibility();
-          applyToolbarStateToDOM(shadow?.querySelector("#webnote-drawbar"), { instant: true });
-        }
-        if (changes.highlights) {
-          const cur = normUrl(location.href);
-          const prevJson = canonicalJson(highlights.filter((h) => normUrl(h.url) === cur));
-          highlights = changes.highlights.newValue || [];
-          const nextJson = canonicalJson(highlights.filter((h) => normUrl(h.url) === cur));
-          if (nextJson !== prevJson) {
-            unwrapHighlights();
-            restoreHighlights();
-          }
-        }
-        if (changes.drawings) {
-          drawings = changes.drawings.newValue || [];
-          renderDrawings();
-        }
-        if (changes.videoSourcePrefs) {
-          videoSourcePrefs = changes.videoSourcePrefs.newValue && typeof changes.videoSourcePrefs.newValue === "object" ? changes.videoSourcePrefs.newValue : {};
-        }
-        if (changes.onboardingPending) {
-          onboardingPending = !!changes.onboardingPending.newValue;
-        }
-        if (changes.onboardingDone) {
-          onboardingDone = !!changes.onboardingDone.newValue;
-        }
-        if (changes.uiLanguage) {
-          const prevTitle = getTourDemoTitle(t2);
-          const prevContent = getTourDemoContent(t2);
-          setLocaleFromPref(changes.uiLanguage.newValue, chrome.i18n?.getUILanguage?.() || navigator?.language || "");
-          if (onboardingTourActive) syncDemoNoteLocale(prevTitle, prevContent);
-          applyContentI18n();
-        }
-      });
-    }
-    function deleteNoteInstance(note) {
-      if (!note) return;
-      const wasGlobal = note.scope === "global";
-      notes = notes.filter((n) => n.id !== note.id);
-      globalNotes = globalNotes.filter((n) => n.id !== note.id);
-      destroyNoteElement(shadow?.querySelector(`#note-${note.id}`));
-      if (wasGlobal) saveGlobalNotes();
-      else savePageNotes();
-      updateSidebarList();
-      updateBadge();
-    }
-    let storageQueue = Promise.resolve();
-    function enqueueStorageWrite(task) {
-      storageQueue = storageQueue.then(() => {
-        if (!isExtensionContextValid()) {
-          cleanupOnContextInvalidated();
-          return;
-        }
-        return task();
-      }).catch((err) => {
-        if (/Extension context invalidated/i.test(String(err?.message || err || ""))) {
-          cleanupOnContextInvalidated();
-          return;
-        }
-        console.warn("[WebNote] Storage write error:", err);
-      });
-      return storageQueue;
-    }
-    function saveGlobalNotes() {
-      return enqueueStorageWrite(() => {
-        const snapshot = globalNotes.map((n) => ({ ...n, scope: "global", pinned: false }));
-        return chrome.storage.local.set({ global_notes: snapshot });
-      });
-    }
-    function savePageNotes() {
-      const cur = normUrl(location.href);
-      return enqueueStorageWrite(async () => {
-        const localPageNotes = notes.filter((n) => normUrl(n.url) === cur).map((n) => ({ ...n, scope: "page" }));
-        const data = await chrome.storage.local.get("notes");
-        const otherNotes = (data.notes || []).filter((n) => normUrl(n.url) !== cur);
-        const merged = [...otherNotes, ...localPageNotes];
-        await chrome.storage.local.set({ notes: merged });
-      });
-    }
-    function saveNote(note) {
-      return note && note.scope === "global" ? saveGlobalNotes() : savePageNotes();
-    }
-    function saveNotes() {
-      return Promise.all([saveGlobalNotes(), savePageNotes()]);
-    }
-    function saveSidebarPrefs() {
-      return enqueueStorageWrite(() => chrome.storage.local.set({ sidebarSort, sidebarGroup }));
-    }
-    function saveToolbarState() {
-      const snapshot = { ...toolbarState };
-      return enqueueStorageWrite(() => chrome.storage.local.set({ toolbarState: snapshot }));
-    }
+    const {
+      enqueueStorageWrite,
+      syncGlobalNotesFromStorage,
+      syncPageNotesFromStorage,
+      deleteNoteInstance,
+      saveGlobalNotes,
+      savePageNotes,
+      saveNote,
+      saveNotes,
+      saveSidebarPrefs,
+      saveToolbarState,
+      saveDrawings,
+      bindStorageChangeListener
+    } = createStorageSyncController({
+      getShadow: () => shadow,
+      getNotes: () => notes,
+      setNotes: (v) => {
+        notes = v;
+      },
+      getGlobalNotes: () => globalNotes,
+      setGlobalNotes: (v) => {
+        globalNotes = v;
+      },
+      getHighlights: () => highlights,
+      setHighlights: (v) => {
+        highlights = v;
+      },
+      getDrawings: () => drawings,
+      setDrawings: (v) => {
+        drawings = v;
+      },
+      getRules: () => rules,
+      setRules: (v) => {
+        rules = v;
+      },
+      getToolbarState: () => toolbarState,
+      setToolbarState: (v) => {
+        toolbarState = v;
+      },
+      getSidebarPrefs: () => ({ sidebarSort, sidebarGroup }),
+      getVideoSourcePrefs: () => videoSourcePrefs,
+      setVideoSourcePrefs: (v) => {
+        videoSourcePrefs = v;
+      },
+      getOnboardingTourActive: () => onboardingTourActive,
+      setOnboardingPending: (v) => {
+        onboardingPending = v;
+      },
+      setOnboardingDone: (v) => {
+        onboardingDone = v;
+      },
+      isToolbarDragging: () => isToolbarDragging,
+      isExtensionContextValid,
+      cleanupOnContextInvalidated,
+      destroyNoteElement,
+      renderNote,
+      applyPageNotesVisibility,
+      applyToolbarStateToDOM,
+      updateSidebarList,
+      updateBadge,
+      unwrapHighlights,
+      restoreHighlights,
+      renderDrawings: (...a) => renderDrawings(...a),
+      syncDemoNoteLocale: (...a) => syncDemoNoteLocale(...a),
+      applyContentI18n
+    });
+    bindStorageChangeListener();
     function updateBadge() {
     }
     function selector(el) {
@@ -17281,964 +19586,106 @@ ${clipMd}` : clipMd;
       }
       return path.join(" > ");
     }
-    function saveDrawings() {
-      const cur = normUrl(location.href);
-      const localDr = drawings.filter((d) => normUrl(d.url) === cur);
-      return enqueueStorageWrite(async () => {
-        const data = await chrome.storage.local.get("drawings");
-        const others = (data.drawings || []).filter((d) => normUrl(d.url) !== cur);
-        const merged = [...others, ...localDr];
-        drawings = merged;
-        await chrome.storage.local.set({ drawings: merged });
-      });
-    }
-    function renderDrawings(force = false) {
-      const svg = shadow?.querySelector("#webnote-drawing-board");
-      if (!svg) return;
-      const cur = normUrl(location.href);
-      const curDrawings = drawings.filter((d) => normUrl(d.url) === cur);
-      const nextKey = JSON.stringify({ cur, selectedDrawingId, curDrawings });
-      if (!force && nextKey === lastRenderedDrawingsKey && (svg.childNodes.length > 0 || curDrawings.length === 0)) {
-        return;
-      }
-      lastRenderedDrawingsKey = nextKey;
-      svg.innerHTML = "";
-      const svgNS = "http://www.w3.org/2000/svg";
-      const defs = document.createElementNS(svgNS, "defs");
-      svg.appendChild(defs);
-      const groupMap = /* @__PURE__ */ new Map();
-      const getGroupForDrawing = (d) => {
-        const key = d.scrollSelector || "__window__";
-        if (groupMap.has(key)) return groupMap.get(key);
-        const g = document.createElementNS(svgNS, "g");
-        g.setAttribute("class", "wn-draw-group");
-        g.setAttribute("data-scroll-key", key);
-        if (key !== "__window__") {
-          const clipId = makeClipId(key);
-          const cp = document.createElementNS(svgNS, "clipPath");
-          cp.setAttribute("id", clipId);
-          const cr = document.createElementNS(svgNS, "rect");
-          cr.setAttribute("x", "0");
-          cr.setAttribute("y", "0");
-          cr.setAttribute("width", "0");
-          cr.setAttribute("height", "0");
-          cp.appendChild(cr);
-          defs.appendChild(cp);
-          const outer = document.createElementNS(svgNS, "g");
-          outer.setAttribute("clip-path", `url(#${clipId})`);
-          outer.appendChild(g);
-          svg.appendChild(outer);
-        } else {
-          svg.appendChild(g);
-        }
-        groupMap.set(key, g);
-        return g;
-      };
-      curDrawings.forEach((d) => {
-        const targetGroup = getGroupForDrawing(d);
-        const tag = d.type === "arrow" ? "g" : d.type === "sticker" ? "text" : d.type === "blur" || d.type.startsWith("censor-") ? "foreignObject" : d.type;
-        const el = document.createElementNS(svgNS, tag);
-        if (d.type !== "sticker" && d.type !== "blur" && !d.type.startsWith("censor-")) {
-          el.setAttribute("stroke", d.color);
-          el.setAttribute("stroke-width", "4");
-          el.setAttribute("fill", d.type === "path" ? "none" : "transparent");
-        }
-        el.style.pointerEvents = d.type === "rect" || d.type === "ellipse" || d.type === "path" || d.type === "line" || d.type === "arrow" ? "stroke" : "all";
-        el.dataset.id = d.id;
-        if (d.type === "path") {
-          el.setAttribute("stroke-linecap", "round");
-          el.setAttribute("stroke-linejoin", "round");
-          el.setAttribute("d", d.data);
-        } else if (d.type === "rect") {
-          el.setAttribute("x", d.x);
-          el.setAttribute("y", d.y);
-          el.setAttribute("width", d.w);
-          el.setAttribute("height", d.h);
-        } else if (d.type === "blur" || d.type.startsWith("censor-")) {
-          el.setAttribute("x", d.x);
-          el.setAttribute("y", d.y);
-          el.setAttribute("width", d.w);
-          el.setAttribute("height", d.h);
-          let html = "";
-          if (d.type === "censor-glass" || d.type === "blur") {
-            html = `<div style="width:100%; height:100%; backdrop-filter: blur(20px) saturate(160%); -webkit-backdrop-filter: blur(20px) saturate(160%); background-color: rgba(255, 255, 255, 0.15); border: 1.5px dashed rgba(99, 102, 241, 0.45); border-radius: 4px; pointer-events: none; box-shadow: 0 4px 30px rgba(0, 0, 0, 0.03);"></div>`;
-          } else if (d.type === "censor-solid") {
-            html = `<div style="width:100%; height:100%; background: #0f172a; border: 1.5px dashed rgba(255, 255, 255, 0.3); border-radius: 4px; pointer-events: none;"></div>`;
-          }
-          el.innerHTML = html;
-        } else if (d.type === "ellipse") {
-          el.setAttribute("cx", d.cx);
-          el.setAttribute("cy", d.cy);
-          el.setAttribute("rx", d.rx);
-          el.setAttribute("ry", d.ry);
-        } else if (d.type === "line") {
-          el.setAttribute("stroke-linecap", "round");
-          el.setAttribute("x1", d.x1);
-          el.setAttribute("y1", d.y1);
-          el.setAttribute("x2", d.x2);
-          el.setAttribute("y2", d.y2);
-        } else if (d.type === "sticker") {
-          el.textContent = d.text;
-          el.setAttribute("x", d.x);
-          el.setAttribute("y", d.y);
-          el.setAttribute("font-size", d.size || "36");
-          el.setAttribute("text-anchor", "middle");
-          el.setAttribute("dominant-baseline", "middle");
-          el.style.userSelect = "none";
-        } else if (d.type === "arrow") {
-          const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-          line.setAttribute("x1", d.x1);
-          line.setAttribute("y1", d.y1);
-          line.setAttribute("x2", d.x2);
-          line.setAttribute("y2", d.y2);
-          line.setAttribute("stroke-linecap", "round");
-          const head = document.createElementNS("http://www.w3.org/2000/svg", "path");
-          head.setAttribute("stroke-linecap", "round");
-          head.setAttribute("stroke-linejoin", "round");
-          head.setAttribute("fill", "none");
-          const updateArrowPath = () => {
-            const x1 = parseFloat(d.x1), y1 = parseFloat(d.y1);
-            const x2 = parseFloat(d.x2), y2 = parseFloat(d.y2);
-            const angle = Math.atan2(y2 - y1, x2 - x1);
-            const L = 15;
-            const alpha = 0.5;
-            const h1x = x2 + L * Math.cos(angle + Math.PI - alpha);
-            const h1y = y2 + L * Math.sin(angle + Math.PI - alpha);
-            const h2x = x2 + L * Math.cos(angle + Math.PI + alpha);
-            const h2y = y2 + L * Math.sin(angle + Math.PI + alpha);
-            head.setAttribute("d", `M ${h1x} ${h1y} L ${x2} ${y2} L ${h2x} ${h2y}`);
-          };
-          updateArrowPath();
-          el.appendChild(line);
-          el.appendChild(head);
-        }
-        const eraseSelf = () => {
-          saveDrawingSnapshot();
-          drawings = drawings.filter((x) => x.id !== d.id);
-          saveDrawings();
-          el.remove();
-        };
-        el.addEventListener("mouseenter", () => {
-          if (activeTool === "eraser" && isEraserDragging) {
-            eraseSelf();
-          }
-        });
-        el.addEventListener("mousedown", (e) => {
-          if (activeTool === "eraser") {
-            e.stopPropagation();
-            eraseSelf();
-          } else if (activeTool === "cursor") {
-            e.stopPropagation();
-            let sX = e.clientX, sY = e.clientY;
-            const initialD = JSON.parse(JSON.stringify(d));
-            const preDragSnap = getPageAnnotations();
-            let dragRecorded = false;
-            const mv = (me) => {
-              const dx = me.clientX - sX, dy = me.clientY - sY;
-              if (!dragRecorded && (dx !== 0 || dy !== 0)) {
-                dragRecorded = true;
-                saveDrawingSnapshot(preDragSnap);
-              }
-              if (d.type === "path") {
-                const parts = initialD.data.split(" ");
-                for (let i = 1; i < parts.length; i += 3) {
-                  if (!isNaN(parts[i])) parts[i] = (parseFloat(initialD.data.split(" ")[i]) + dx).toFixed(1);
-                  if (!isNaN(parts[i + 1])) parts[i + 1] = (parseFloat(initialD.data.split(" ")[i + 1]) + dy).toFixed(1);
-                }
-                d.data = parts.join(" ");
-                el.setAttribute("d", d.data);
-              } else if (d.type === "rect" || d.type === "blur" || d.type.startsWith("censor-")) {
-                d.x = (parseFloat(initialD.x) + dx).toFixed(1);
-                d.y = (parseFloat(initialD.y) + dy).toFixed(1);
-                el.setAttribute("x", d.x);
-                el.setAttribute("y", d.y);
-              } else if (d.type === "ellipse") {
-                d.cx = (parseFloat(initialD.cx) + dx).toFixed(1);
-                d.cy = (parseFloat(initialD.cy) + dy).toFixed(1);
-                el.setAttribute("cx", d.cx);
-                el.setAttribute("cy", d.cy);
-              } else if (d.type === "sticker") {
-                d.x = (parseFloat(initialD.x) + dx).toFixed(1);
-                d.y = (parseFloat(initialD.y) + dy).toFixed(1);
-                el.setAttribute("x", d.x);
-                el.setAttribute("y", d.y);
-              } else if (d.type === "line" || d.type === "arrow") {
-                d.x1 = (parseFloat(initialD.x1) + dx).toFixed(1);
-                d.y1 = (parseFloat(initialD.y1) + dy).toFixed(1);
-                d.x2 = (parseFloat(initialD.x2) + dx).toFixed(1);
-                d.y2 = (parseFloat(initialD.y2) + dy).toFixed(1);
-                if (d.type === "line") {
-                  el.setAttribute("x1", d.x1);
-                  el.setAttribute("y1", d.y1);
-                  el.setAttribute("x2", d.x2);
-                  el.setAttribute("y2", d.y2);
-                } else {
-                  el.childNodes[0].setAttribute("x1", d.x1);
-                  el.childNodes[0].setAttribute("y1", d.y1);
-                  el.childNodes[0].setAttribute("x2", d.x2);
-                  el.childNodes[0].setAttribute("y2", d.y2);
-                  const x1 = parseFloat(d.x1), y1 = parseFloat(d.y1);
-                  const x2 = parseFloat(d.x2), y2 = parseFloat(d.y2);
-                  const angle = Math.atan2(y2 - y1, x2 - x1);
-                  const L = 15;
-                  const alpha = 0.5;
-                  const h1x = x2 + L * Math.cos(angle + Math.PI - alpha);
-                  const h1y = y2 + L * Math.sin(angle + Math.PI - alpha);
-                  const h2x = x2 + L * Math.cos(angle + Math.PI + alpha);
-                  const h2y = y2 + L * Math.sin(angle + Math.PI + alpha);
-                  el.childNodes[1].setAttribute("d", `M ${h1x} ${h1y} L ${x2} ${y2} L ${h2x} ${h2y}`);
-                }
-              }
-            };
-            const up = () => {
-              saveDrawings();
-              window.removeEventListener("mousemove", mv);
-              window.removeEventListener("mouseup", up);
-            };
-            if (selectedDrawingId !== d.id) {
-              selectedDrawingId = d.id;
-              renderDrawings();
-            }
-            window.addEventListener("mousemove", mv);
-            window.addEventListener("mouseup", up);
-          }
-        });
-        targetGroup.appendChild(el);
-        if (activeTool === "cursor" && d.id === selectedDrawingId && (d.type === "rect" || d.type === "ellipse" || d.type === "blur" || d.type.startsWith("censor-"))) {
-          const handle = document.createElementNS(svgNS, "circle");
-          handle.setAttribute("fill", "#fff");
-          handle.setAttribute("stroke", "#6366f1");
-          handle.setAttribute("stroke-width", "2");
-          handle.setAttribute("r", "6");
-          handle.style.cursor = "nwse-resize";
-          handle.style.pointerEvents = "all";
-          const updateHandlePos = () => {
-            if (d.type === "rect" || d.type === "blur" || d.type.startsWith("censor-")) {
-              handle.setAttribute("cx", parseFloat(d.x) + parseFloat(d.w));
-              handle.setAttribute("cy", parseFloat(d.y) + parseFloat(d.h));
-            } else if (d.type === "ellipse") {
-              handle.setAttribute("cx", parseFloat(d.cx) + parseFloat(d.rx));
-              handle.setAttribute("cy", parseFloat(d.cy) + parseFloat(d.ry));
-            }
-          };
-          updateHandlePos();
-          handle.addEventListener("mousedown", (e) => {
-            e.stopPropagation();
-            let sX = e.clientX, sY = e.clientY;
-            const initialD = JSON.parse(JSON.stringify(d));
-            const preResizeSnap = getPageAnnotations();
-            let resizeRecorded = false;
-            const mv = (me) => {
-              const dx = me.clientX - sX, dy = me.clientY - sY;
-              if (!resizeRecorded && (dx !== 0 || dy !== 0)) {
-                resizeRecorded = true;
-                saveDrawingSnapshot(preResizeSnap);
-              }
-              if (d.type === "rect" || d.type === "blur" || d.type.startsWith("censor-")) {
-                d.w = Math.max(10, parseFloat(initialD.w) + dx).toFixed(1);
-                d.h = Math.max(10, parseFloat(initialD.h) + dy).toFixed(1);
-                el.setAttribute("width", d.w);
-                el.setAttribute("height", d.h);
-              } else {
-                d.rx = Math.max(5, parseFloat(initialD.rx) + dx).toFixed(1);
-                d.ry = Math.max(5, parseFloat(initialD.ry) + dy).toFixed(1);
-                el.setAttribute("rx", d.rx);
-                el.setAttribute("ry", d.ry);
-              }
-              updateHandlePos();
-            };
-            const up = () => {
-              saveDrawings();
-              window.removeEventListener("mousemove", mv);
-              window.removeEventListener("mouseup", up);
-            };
-            window.addEventListener("mousemove", mv);
-            window.addEventListener("mouseup", up);
-          });
-          targetGroup.appendChild(handle);
-        }
-        if (activeTool === "cursor" && d.id === selectedDrawingId && d.type === "sticker") {
-          const handle = document.createElementNS(svgNS, "circle");
-          handle.setAttribute("fill", "#fff");
-          handle.setAttribute("stroke", "#6366f1");
-          handle.setAttribute("stroke-width", "2");
-          handle.setAttribute("r", "6");
-          handle.style.cursor = "nwse-resize";
-          handle.style.pointerEvents = "all";
-          const updateHandlePos = () => {
-            handle.setAttribute("cx", parseFloat(d.x) + parseFloat(d.size || 36) / 2);
-            handle.setAttribute("cy", parseFloat(d.y) + parseFloat(d.size || 36) / 2);
-          };
-          updateHandlePos();
-          handle.addEventListener("mousedown", (e) => {
-            e.stopPropagation();
-            let sX = e.clientX;
-            const initialSize = parseFloat(d.size || 36);
-            const preStickerSnap = getPageAnnotations();
-            let stickerRecorded = false;
-            const mv = (me) => {
-              const dx = me.clientX - sX;
-              if (!stickerRecorded && dx !== 0) {
-                stickerRecorded = true;
-                saveDrawingSnapshot(preStickerSnap);
-              }
-              d.size = Math.max(16, Math.min(120, initialSize + dx * 2)).toFixed(1);
-              el.setAttribute("font-size", d.size);
-              updateHandlePos();
-            };
-            const up = () => {
-              saveDrawings();
-              window.removeEventListener("mousemove", mv);
-              window.removeEventListener("mouseup", up);
-            };
-            window.addEventListener("mousemove", mv);
-            window.addEventListener("mouseup", up);
-          });
-          targetGroup.appendChild(handle);
-        }
-        if (activeTool === "cursor" && d.id === selectedDrawingId && (d.type === "line" || d.type === "arrow")) {
-          [1, 2].forEach((i) => {
-            const h = document.createElementNS(svgNS, "circle");
-            h.setAttribute("fill", "#fff");
-            h.setAttribute("stroke", "#6366f1");
-            h.setAttribute("stroke-width", "2");
-            h.setAttribute("r", "6");
-            h.style.cursor = "move";
-            h.style.pointerEvents = "all";
-            h.setAttribute("cx", d[`x${i}`]);
-            h.setAttribute("cy", d[`y${i}`]);
-            h.addEventListener("mousedown", (e) => {
-              e.stopPropagation();
-              let sX = e.clientX, sY = e.clientY;
-              const initValX = parseFloat(d[`x${i}`]), initValY = parseFloat(d[`y${i}`]);
-              const preEndSnap = getPageAnnotations();
-              let endRecorded = false;
-              const mv = (me) => {
-                if (!endRecorded && (me.clientX !== sX || me.clientY !== sY)) {
-                  endRecorded = true;
-                  saveDrawingSnapshot(preEndSnap);
-                }
-                d[`x${i}`] = (initValX + (me.clientX - sX)).toFixed(1);
-                d[`y${i}`] = (initValY + (me.clientY - sY)).toFixed(1);
-                h.setAttribute("cx", d[`x${i}`]);
-                h.setAttribute("cy", d[`y${i}`]);
-                if (d.type === "line") {
-                  el.setAttribute(`x${i}`, d[`x${i}`]);
-                  el.setAttribute(`y${i}`, d[`y${i}`]);
-                } else {
-                  el.childNodes[0].setAttribute(`x${i}`, d[`x${i}`]);
-                  el.childNodes[0].setAttribute(`y${i}`, d[`y${i}`]);
-                  const x1 = parseFloat(d.x1), y1 = parseFloat(d.y1);
-                  const x2 = parseFloat(d.x2), y2 = parseFloat(d.y2);
-                  const angle = Math.atan2(y2 - y1, x2 - x1);
-                  const L = 15;
-                  const alpha = 0.5;
-                  const h1x = x2 + L * Math.cos(angle + Math.PI - alpha);
-                  const h1y = y2 + L * Math.sin(angle + Math.PI - alpha);
-                  const h2x = x2 + L * Math.cos(angle + Math.PI + alpha);
-                  const h2y = y2 + L * Math.sin(angle + Math.PI + alpha);
-                  el.childNodes[1].setAttribute("d", `M ${h1x} ${h1y} L ${x2} ${y2} L ${h2x} ${h2y}`);
-                }
-              };
-              const up = () => {
-                saveDrawings();
-                window.removeEventListener("mousemove", mv);
-                window.removeEventListener("mouseup", up);
-              };
-              window.addEventListener("mousemove", mv);
-              window.addEventListener("mouseup", up);
-            });
-            targetGroup.appendChild(h);
-          });
-        }
-      });
-      syncDrawingScrollTransforms();
-    }
+    const { renderDrawings } = createDrawingRenderer({
+      getShadow: () => shadow,
+      getDrawings: () => drawings,
+      setDrawings: (v) => {
+        drawings = v;
+      },
+      getActiveTool: () => activeTool,
+      getSelectedDrawingId: () => selectedDrawingId,
+      setSelectedDrawingId: (v) => {
+        selectedDrawingId = v;
+      },
+      isEraserDragging: () => isEraserDragging,
+      makeClipId,
+      saveDrawingSnapshot,
+      getPageAnnotations,
+      saveDrawings,
+      syncDrawingScrollTransforms
+    });
     function setupDrawingBoard(svg, bar) {
       svg.style.width = "100vw";
       svg.style.height = "100vh";
       svg.style.overflow = "visible";
       svg.style.pointerEvents = "none";
       svg.classList.add("wn-passthrough");
-      const tools = bar.querySelectorAll(".db-tool[data-tool]");
-      const moreMenuBtn = bar.querySelector("#db-more-menu");
-      const setTool = (toolName) => {
-        activeTool = toolName;
-        tools.forEach((b) => {
-          if (b.dataset.tool === toolName) b.classList.add("active");
-          else b.classList.remove("active");
-        });
-        if (moreMenuBtn) {
-          moreMenuBtn.classList.toggle("active", toolName === "eraser" || toolName.startsWith("sticker-"));
-        }
-        const needsSurface = ["draw", "rect", "ellipse", "line", "eraser", "arrow", "blur"].includes(activeTool) || activeTool.startsWith("sticker-") || activeTool.startsWith("censor-");
-        svg.style.pointerEvents = needsSurface ? "all" : "none";
-        svg.classList.toggle("wn-passthrough", !needsSurface);
-        svg.style.userSelect = needsSurface ? "none" : "auto";
-        svg.style.cursor = activeTool === "cursor" ? "default" : activeTool === "highlight" ? "text" : "crosshair";
-      };
-      let pendingHighlightSel = null;
-      tools.forEach((btn) => {
-        if (btn.dataset.tool === "highlight") {
-          btn.addEventListener("mousedown", (e) => {
-            e.preventDefault();
-            const deep = getDeepWebpageSelection();
-            pendingHighlightSel = deep && deep.text && deep.text.trim() ? { range: deep.range ? deep.range.cloneRange() : null, text: deep.text, selection: deep.selection } : null;
-          });
-        }
-        btn.onclick = () => {
-          const toolName = btn.dataset.tool;
-          setTool(toolName);
-          if (toolName === "highlight" && pendingHighlightSel) {
-            const snap = pendingHighlightSel;
-            pendingHighlightSel = null;
-            lastPageRange = snap.range;
-            addHighlight(snap.text);
-            try {
-              snap.selection?.removeAllRanges();
-            } catch (_) {
-            }
-          }
-        };
+      setupDrawingToolbar({
+        svg,
+        bar,
+        shadow,
+        lifecycleSignal,
+        annotationHistory,
+        getActiveTool: () => activeTool,
+        setActiveTool: (v) => {
+          activeTool = v;
+        },
+        setActiveColor: (v) => {
+          activeColor = v;
+        },
+        getSelectedDrawingId: () => selectedDrawingId,
+        setSelectedDrawingId: (v) => {
+          selectedDrawingId = v;
+        },
+        getToolbarState: () => toolbarState,
+        setIsToolbarDragging: (v) => {
+          isToolbarDragging = v;
+        },
+        getDrawings: () => drawings,
+        setDrawings: (v) => {
+          drawings = v;
+        },
+        getHighlights: () => highlights,
+        setHighlights: (v) => {
+          highlights = v;
+        },
+        getOnboardingPending: () => onboardingPending,
+        getOnboardingDone: () => onboardingDone,
+        getOnboardingTourActive: () => onboardingTourActive,
+        startOnboardingTour: () => startOnboardingTour(),
+        getDeepWebpageSelection,
+        setLastPageRange: (v) => {
+          lastPageRange = v;
+        },
+        addHighlight,
+        unwrapHighlights,
+        saveHighlights,
+        syncHighlightKeepAliveObserver,
+        saveDrawingSnapshot,
+        saveDrawings,
+        renderDrawings: (...a) => renderDrawings(...a),
+        closeDropdowns,
+        measureToolbarExpandedSize,
+        getClampedToolbarCoords,
+        saveToolbarState,
+        toggleSidebar,
+        bindLongPressPlus,
+        createNote,
+        performUndo,
+        performRedo,
+        startScreenshotMode: () => startScreenshotMode()
       });
-      window.addEventListener("keydown", (e) => {
-        if (annotationHistory.handleKeydown(e)) return;
-        const path = e.composedPath ? e.composedPath() : [e.target];
-        if (path.some((n) => n && (n.tagName === "INPUT" || n.tagName === "TEXTAREA" || n.isContentEditable))) return;
-        if (e.key === "Escape") {
-          shadow?.querySelectorAll(".db-sub-menu").forEach((m) => m.classList.add("hidden"));
-          closeDropdowns();
-          if (activeTool !== "cursor") {
-            setTool("cursor");
-          }
-        }
-        if ((e.key === "Delete" || e.key === "Backspace") && selectedDrawingId) {
-          e.preventDefault();
-          saveDrawingSnapshot();
-          drawings = drawings.filter((d) => d.id !== selectedDrawingId);
-          selectedDrawingId = null;
-          saveDrawings();
-          renderDrawings();
-        }
-      }, { capture: true, signal: lifecycleSignal });
-      bar.querySelector(".db-min-icon").onclick = () => {
-        if (minIcon.dataset.dragged === "true") {
-          minIcon.dataset.dragged = "false";
-          return;
-        }
-        const { w, h } = measureToolbarExpandedSize(bar, toolbarState.vert);
-        bar.style.width = "40px";
-        bar.style.height = "40px";
-        bar.classList.remove("minimized");
-        void bar.offsetWidth;
-        const vis = getClampedToolbarCoords(w, h);
-        if (vis) {
-          bar.style.left = `${vis.x}px`;
-          bar.style.top = `${vis.y}px`;
-          bar.style.right = "auto";
-          bar.style.bottom = "auto";
-          bar.style.transform = "none";
-        }
-        bar.style.width = `${w}px`;
-        bar.style.height = `${h}px`;
-        setTimeout(() => {
-          if (!bar.classList.contains("minimized")) {
-            bar.style.width = "";
-            bar.style.height = "";
-          }
-        }, 600);
-        toolbarState.min = false;
-        saveToolbarState();
-        if (onboardingPending && !onboardingDone && !onboardingTourActive) {
-          setTimeout(() => startOnboardingTour(), 360);
-        }
-      };
-      bar.querySelector(".db-btn-clear").onclick = () => {
-        if (confirm(t2("common.confirmClearDrawings"))) {
-          const cur = normUrl(location.href);
-          saveDrawingSnapshot();
-          drawings = drawings.filter((d) => normUrl(d.url) !== cur);
-          highlights = highlights.filter((h) => normUrl(h.url) !== cur);
-          unwrapHighlights();
-          saveHighlights();
-          syncHighlightKeepAliveObserver();
-          saveDrawings();
-          renderDrawings(true);
-        }
-      };
-      bar.querySelector(".db-btn-min").onclick = () => {
-        if (activeTool !== "cursor") setTool("cursor");
-        bar.style.width = bar.offsetWidth + "px";
-        bar.style.height = bar.offsetHeight + "px";
-        void bar.offsetWidth;
-        toolbarState.min = true;
-        bar.classList.add("minimized");
-        bar.style.width = "40px";
-        bar.style.height = "40px";
-        const vis = getClampedToolbarCoords(40, 40);
-        if (vis) {
-          bar.style.left = `${vis.x}px`;
-          bar.style.top = `${vis.y}px`;
-        }
-        saveToolbarState();
-      };
-      bar.querySelector(".db-toggle-dir").onclick = () => {
-        const targetVert = !toolbarState.vert;
-        const { w, h } = measureToolbarExpandedSize(bar, targetVert);
-        toolbarState.vert = targetVert;
-        bar.querySelector(".db-toggle-dir").innerHTML = toolbarState.vert ? ICONS.horiz : ICONS.vert;
-        bar.classList.toggle("vertical", toolbarState.vert);
-        bar.querySelector(".db-btn-min").innerHTML = toolbarState.vert ? ICONS.up : ICONS.left;
-        const vis = getClampedToolbarCoords(w, h);
-        if (vis) {
-          bar.style.left = `${vis.x}px`;
-          bar.style.top = `${vis.y}px`;
-          bar.style.right = "auto";
-          bar.style.bottom = "auto";
-          bar.style.transform = "none";
-        }
-        saveToolbarState();
-      };
-      bar.querySelector(".db-btn-list").onclick = () => toggleSidebar();
-      bindLongPressPlus(
-        bar.querySelector(".db-btn-new"),
-        () => createNote({ x: 60, y: 120, scope: "page" }),
-        () => createNote({ x: 60, y: 120, scope: "global" })
-      );
-      bar.querySelector(".db-btn-undo").onclick = performUndo;
-      bar.querySelector(".db-btn-redo").onclick = performRedo;
-      bar.querySelector(".db-btn-screenshot").onclick = () => {
-        startScreenshotMode();
-      };
-      bar.querySelector(".db-btn-close").onclick = () => {
-        if (activeTool !== "cursor") setTool("cursor");
-        toolbarState.hidden = true;
-        saveToolbarState();
-        bar.style.display = "none";
-      };
-      const shapeMenuBtn = bar.querySelector("#db-shape-menu");
-      const shapePopup = bar.querySelector("#db-shape-popup");
-      const colorMenuBtn = bar.querySelector("#db-color-menu");
-      const colorPopup = bar.querySelector("#db-color-popup");
-      const morePopup = bar.querySelector("#db-more-popup");
-      const closeBarSubmenus = () => {
-        if (shapePopup) shapePopup.classList.add("hidden");
-        if (colorPopup) colorPopup.classList.add("hidden");
-        if (morePopup) morePopup.classList.add("hidden");
-      };
-      const positionSubmenu = (popup) => {
-        if (!popup) return;
-        popup.classList.remove("open-up", "open-left", "align-right");
-        const rect = bar.getBoundingClientRect();
-        if (toolbarState.vert) {
-          if (rect.right > (window.innerWidth || 900) - 220) popup.classList.add("open-left");
-        } else {
-          if (rect.bottom > (window.innerHeight || 600) - 180) popup.classList.add("open-up");
-          if (rect.right > (window.innerWidth || 900) - 200) popup.classList.add("align-right");
-        }
-      };
-      if (shapeMenuBtn) shapeMenuBtn.onclick = (e) => {
-        e.stopPropagation();
-        const wasHidden = shapePopup.classList.contains("hidden");
-        closeBarSubmenus();
-        if (wasHidden) {
-          positionSubmenu(shapePopup);
-          shapePopup.classList.remove("hidden");
-        }
-        setTool(shapeMenuBtn.dataset.tool);
-      };
-      if (colorMenuBtn) colorMenuBtn.onclick = (e) => {
-        e.stopPropagation();
-        const wasHidden = colorPopup.classList.contains("hidden");
-        closeBarSubmenus();
-        if (wasHidden) {
-          positionSubmenu(colorPopup);
-          colorPopup.classList.remove("hidden");
-        }
-      };
-      if (moreMenuBtn) moreMenuBtn.onclick = (e) => {
-        e.stopPropagation();
-        const wasHidden = morePopup.classList.contains("hidden");
-        closeBarSubmenus();
-        if (wasHidden) {
-          positionSubmenu(morePopup);
-          morePopup.classList.remove("hidden");
-        }
-      };
-      shadow.addEventListener("click", closeBarSubmenus);
-      bar.querySelectorAll("#db-shape-popup .db-tool").forEach((btn) => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          shapeMenuBtn.innerHTML = btn.innerHTML;
-          shapeMenuBtn.dataset.tool = btn.dataset.tool;
-          closeBarSubmenus();
-        });
+      setupDrawingSurface({
+        svg,
+        lifecycleSignal,
+        getActiveTool: () => activeTool,
+        getActiveColor: () => activeColor,
+        getSelectedDrawingId: () => selectedDrawingId,
+        setSelectedDrawingId: (v) => {
+          selectedDrawingId = v;
+        },
+        isEraserDragging: () => isEraserDragging,
+        setIsEraserDragging: (v) => {
+          isEraserDragging = v;
+        },
+        getDrawings: () => drawings,
+        scrollContainerCache,
+        collectElementsAtPointDeep,
+        removeHighlight,
+        saveDrawingSnapshot,
+        saveDrawings,
+        renderDrawings: (...a) => renderDrawings(...a)
       });
-      if (morePopup) {
-        morePopup.addEventListener("click", (e) => e.stopPropagation());
-        morePopup.querySelectorAll("[data-tool], .db-btn-clear, .db-toggle-dir, .db-btn-close").forEach((btn) => {
-          btn.addEventListener("click", () => closeBarSubmenus());
-        });
-      }
-      const fullBar = bar.querySelector(".db-full");
-      const minIcon = bar.querySelector(".db-min-icon");
-      const setupDrag = (dragEl, isExpandedBar = false) => {
-        if (!dragEl) return;
-        let dragging = false;
-        let pointerId = null;
-        let sX = 0, sY = 0, oL = 0, oT = 0;
-        const finishDrag = () => {
-          if (!dragging) return;
-          const didDrag = dragEl.dataset.dragged === "true";
-          dragging = false;
-          isToolbarDragging = false;
-          bar.classList.remove("db-dragging");
-          if (pointerId !== null) {
-            try {
-              if (dragEl.hasPointerCapture?.(pointerId)) dragEl.releasePointerCapture(pointerId);
-            } catch (_) {
-            }
-          }
-          pointerId = null;
-          if (didDrag) {
-            bar.addEventListener("click", (ce) => ce.stopPropagation(), { once: true, capture: true });
-            saveToolbarState();
-          }
-        };
-        dragEl.addEventListener("pointerdown", (e) => {
-          if (e.button !== 0 || !e.isPrimary) return;
-          if (isExpandedBar && e.target.closest(".db-sub-menu, .db-btn-new")) return;
-          const rect = bar.getBoundingClientRect();
-          dragging = true;
-          isToolbarDragging = true;
-          pointerId = e.pointerId;
-          sX = e.clientX;
-          sY = e.clientY;
-          oL = rect.left;
-          oT = rect.top;
-          dragEl.dataset.dragged = "false";
-        });
-        dragEl.addEventListener("pointermove", (e) => {
-          if (!dragging || e.pointerId !== pointerId) return;
-          if (typeof e.buttons === "number" && (e.buttons & 1) === 0) {
-            finishDrag();
-            return;
-          }
-          const dx = e.clientX - sX;
-          const dy = e.clientY - sY;
-          if (dragEl.dataset.dragged !== "true") {
-            if (Math.abs(dx) <= 5 && Math.abs(dy) <= 5) return;
-            dragEl.dataset.dragged = "true";
-            bar.classList.add("db-dragging");
-            bar.style.transform = "none";
-            bar.style.right = "auto";
-            bar.style.bottom = "auto";
-            bar.style.left = `${oL}px`;
-            bar.style.top = `${oT}px`;
-            try {
-              dragEl.setPointerCapture(pointerId);
-            } catch (_) {
-            }
-          }
-          const maxW = Math.max(0, (window.innerWidth || 900) - (bar.offsetWidth || 40));
-          const maxH = Math.max(0, (window.innerHeight || 600) - (bar.offsetHeight || 40));
-          const nx = Math.max(0, Math.min(oL + dx, maxW));
-          const ny = Math.max(0, Math.min(oT + dy, maxH));
-          bar.style.left = `${nx}px`;
-          bar.style.top = `${ny}px`;
-          toolbarState.x = nx;
-          toolbarState.y = ny;
-        });
-        dragEl.addEventListener("pointerup", (e) => {
-          if (e.pointerId === pointerId) finishDrag();
-        });
-        dragEl.addEventListener("pointercancel", finishDrag);
-        dragEl.addEventListener("lostpointercapture", finishDrag);
-        window.addEventListener("blur", finishDrag, { signal: lifecycleSignal });
-      };
-      setupDrag(fullBar, true);
-      setupDrag(minIcon, false);
-      bar.querySelectorAll(".db-color").forEach((sw) => {
-        sw.onclick = (e) => {
-          e.stopPropagation();
-          activeColor = sw.dataset.c;
-          bar.querySelectorAll(".db-color").forEach((s) => {
-            s.classList.toggle("active", s === sw);
-          });
-          const dot = colorMenuBtn?.querySelector(".db-color-dot");
-          if (dot) dot.style.background = activeColor;
-          closeBarSubmenus();
-        };
-      });
-      let lastHlTriggerAt = 0;
-      const tryHighlightCurrentWebpageSelection = () => {
-        if (activeTool !== "highlight") return false;
-        const deep = getDeepWebpageSelection();
-        if (!deep || !deep.range || !deep.text || !deep.text.trim()) return false;
-        lastHlTriggerAt = Date.now();
-        lastPageRange = deep.range.cloneRange();
-        addHighlight(deep.text);
-        try {
-          deep.selection?.removeAllRanges();
-        } catch (_) {
-        }
-        return true;
-      };
-      const onHighlightPointerEnd = (e) => {
-        if (activeTool !== "highlight") return;
-        const hostEl = document.querySelector("#webnote-shadow-host");
-        if (hostEl && (e.target === hostEl || hostEl.contains(e.target) || e.composedPath?.().includes(hostEl))) return;
-        if (Date.now() - lastHlTriggerAt < 50) return;
-        if (!tryHighlightCurrentWebpageSelection()) {
-          setTimeout(() => {
-            if (!tryHighlightCurrentWebpageSelection()) {
-              setTimeout(() => {
-                tryHighlightCurrentWebpageSelection();
-              }, 60);
-            }
-          }, 0);
-        }
-      };
-      window.addEventListener("mouseup", onHighlightPointerEnd, { capture: true, signal: lifecycleSignal });
-      window.addEventListener("pointerup", onHighlightPointerEnd, { capture: true, signal: lifecycleSignal });
-      const findHighlightAtPoint = (clientX, clientY) => {
-        const hits = collectElementsAtPointDeep(clientX, clientY);
-        for (const el of hits) {
-          const hlEl = el?.classList?.contains?.("webnote-hl") ? el : el?.closest?.(".webnote-hl");
-          if (hlEl && hlEl.dataset?.wn) return hlEl;
-        }
-        return null;
-      };
-      let isDrawing = false;
-      let currentShape = null;
-      let activePreviewGroup = null;
-      let activeScrollContainer = null;
-      let activeScrollSelector = null;
-      let startX = 0, startY = 0;
-      let pathData = "";
-      const getPointInContainer = (ev, container) => {
-        if (container && container.isConnected) {
-          const r = container.getBoundingClientRect();
-          return { x: ev.clientX - r.left + container.scrollLeft, y: ev.clientY - r.top + container.scrollTop };
-        }
-        const { x: winX, y: winY } = getWindowScrollOffset();
-        return { x: ev.clientX + winX, y: ev.clientY + winY };
-      };
-      svg.addEventListener("mousedown", (e) => {
-        if (activeTool === "eraser") {
-          isEraserDragging = true;
-          svg.style.pointerEvents = "none";
-          const hlEl = findHighlightAtPoint(e.clientX, e.clientY);
-          svg.style.pointerEvents = "all";
-          if (hlEl) {
-            removeHighlight(hlEl.dataset.wn);
-          }
-          return;
-        }
-        if (activeTool === "cursor") {
-          if (selectedDrawingId) {
-            selectedDrawingId = null;
-            renderDrawings();
-          }
-          return;
-        }
-        const prevPe = svg.style.pointerEvents;
-        svg.style.pointerEvents = "none";
-        const hitContainer = findScrollContainerAtPoint(e.clientX, e.clientY);
-        svg.style.pointerEvents = prevPe;
-        const hitSelector = hitContainer ? getScrollContainerSelector(hitContainer) : null;
-        if (hitContainer && hitSelector) {
-          scrollContainerCache.set(hitSelector, hitContainer);
-        }
-        if (activeTool.startsWith("sticker-")) {
-          const emojiMap = {
-            "sticker-star": "⭐",
-            "sticker-thumb": "👍",
-            "sticker-heart": "❤️",
-            "sticker-check": "✅",
-            "sticker-cross": "❌",
-            "sticker-warn": "⚠️",
-            "sticker-idea": "💡",
-            "sticker-rocket": "🚀"
-          };
-          const emoji = emojiMap[activeTool] || "⭐";
-          saveDrawingSnapshot();
-          const ptS = getPointInContainer(e, hitContainer);
-          const d = {
-            id: Date.now().toString(),
-            url: normUrl(location.href),
-            type: "sticker",
-            text: emoji,
-            x: ptS.x.toFixed(1),
-            y: ptS.y.toFixed(1),
-            size: 36,
-            ...hitSelector ? { scrollSelector: hitSelector } : {}
-          };
-          drawings.push(d);
-          saveDrawings();
-          selectedDrawingId = d.id;
-          renderDrawings();
-          return;
-        }
-        if (!["draw", "rect", "ellipse", "line", "arrow", "blur"].includes(activeTool) && !activeTool.startsWith("censor-")) return;
-        isDrawing = true;
-        activeScrollContainer = hitContainer;
-        activeScrollSelector = hitSelector;
-        const pt0 = getPointInContainer(e, activeScrollContainer);
-        startX = pt0.x;
-        startY = pt0.y;
-        const svgNS = "http://www.w3.org/2000/svg";
-        activePreviewGroup = document.createElementNS(svgNS, "g");
-        if (activeScrollContainer && activeScrollContainer.isConnected) {
-          const r = activeScrollContainer.getBoundingClientRect();
-          activePreviewGroup.setAttribute("transform", `translate(${r.left - activeScrollContainer.scrollLeft}, ${r.top - activeScrollContainer.scrollTop})`);
-        } else {
-          const { x: winX, y: winY } = getWindowScrollOffset();
-          activePreviewGroup.setAttribute("transform", `translate(${-winX}, ${-winY})`);
-        }
-        svg.appendChild(activePreviewGroup);
-        if (activeTool === "blur" || activeTool.startsWith("censor-")) {
-          currentShape = document.createElementNS(svgNS, "rect");
-          currentShape.setAttribute("stroke", "#6366f1");
-          currentShape.setAttribute("stroke-width", "2");
-          currentShape.setAttribute("stroke-dasharray", "4 4");
-          currentShape.setAttribute("fill", "rgba(99, 102, 241, 0.1)");
-        } else {
-          currentShape = document.createElementNS(svgNS, activeTool === "draw" || activeTool === "line" || activeTool === "arrow" ? "path" : activeTool);
-          currentShape.setAttribute("stroke", activeColor);
-          currentShape.setAttribute("stroke-width", "4");
-          currentShape.setAttribute("fill", activeTool === "draw" || activeTool === "line" || activeTool === "arrow" ? "none" : "transparent");
-        }
-        if (activeTool === "draw" || activeTool === "line" || activeTool === "arrow") {
-          currentShape.setAttribute("stroke-linecap", "round");
-          currentShape.setAttribute("stroke-linejoin", "round");
-          pathData = `M ${startX} ${startY}`;
-          if (activeTool === "line" || activeTool === "arrow") pathData += ` L ${startX} ${startY}`;
-          currentShape.setAttribute("d", pathData);
-        }
-        activePreviewGroup.appendChild(currentShape);
-      });
-      svg.addEventListener("mousemove", (e) => {
-        if (activeTool === "eraser" && isEraserDragging) {
-          svg.style.pointerEvents = "none";
-          const hlEl = findHighlightAtPoint(e.clientX, e.clientY);
-          svg.style.pointerEvents = "all";
-          if (hlEl) {
-            removeHighlight(hlEl.dataset.wn);
-          }
-          return;
-        }
-        if (!isDrawing || !currentShape) return;
-        const pt = getPointInContainer(e, activeScrollContainer);
-        const cx = pt.x;
-        const cy = pt.y;
-        if (activeTool === "draw") {
-          pathData += ` L ${cx} ${cy}`;
-          currentShape.setAttribute("d", pathData);
-        } else if (activeTool === "line" || activeTool === "arrow") {
-          pathData = `M ${startX} ${startY} L ${cx} ${cy}`;
-          if (activeTool === "arrow") {
-            const angle = Math.atan2(cy - startY, cx - startX);
-            const L = 15;
-            const alpha = 0.5;
-            const h1x = cx + L * Math.cos(angle + Math.PI - alpha);
-            const h1y = cy + L * Math.sin(angle + Math.PI - alpha);
-            const h2x = cx + L * Math.cos(angle + Math.PI + alpha);
-            const h2y = cy + L * Math.sin(angle + Math.PI + alpha);
-            pathData += ` M ${h1x} ${h1y} L ${cx} ${cy} L ${h2x} ${h2y}`;
-          }
-          currentShape.setAttribute("d", pathData);
-        } else if (activeTool === "rect" || activeTool === "blur" || activeTool.startsWith("censor-")) {
-          const x = Math.min(startX, cx);
-          const y = Math.min(startY, cy);
-          const w = Math.abs(cx - startX);
-          const h = Math.abs(cy - startY);
-          currentShape.setAttribute("x", x);
-          currentShape.setAttribute("y", y);
-          currentShape.setAttribute("width", w);
-          currentShape.setAttribute("height", h);
-        } else if (activeTool === "ellipse") {
-          const rx = Math.abs(cx - startX) / 2;
-          const ry = Math.abs(cy - startY) / 2;
-          const cx_center = Math.min(startX, cx) + rx;
-          const cy_center = Math.min(startY, cy) + ry;
-          currentShape.setAttribute("cx", cx_center);
-          currentShape.setAttribute("cy", cy_center);
-          currentShape.setAttribute("rx", rx);
-          currentShape.setAttribute("ry", ry);
-        }
-      });
-      window.addEventListener("mouseup", () => {
-        isEraserDragging = false;
-        if (!isDrawing) return;
-        isDrawing = false;
-        const cleanupPreview = () => {
-          if (activePreviewGroup) {
-            activePreviewGroup.remove();
-            activePreviewGroup = null;
-          } else if (currentShape) {
-            currentShape.remove();
-          }
-          currentShape = null;
-          activeScrollContainer = null;
-          activeScrollSelector = null;
-        };
-        if (!currentShape) {
-          cleanupPreview();
-          return;
-        }
-        const d = {
-          id: Date.now().toString(),
-          url: normUrl(location.href),
-          color: activeColor,
-          type: activeTool === "draw" ? "path" : activeTool,
-          ...activeScrollSelector ? { scrollSelector: activeScrollSelector } : {}
-        };
-        if (activeTool === "draw") {
-          if (!pathData.includes("L")) {
-            cleanupPreview();
-            return;
-          }
-          d.data = pathData;
-        } else if (activeTool === "rect" || activeTool === "blur" || activeTool.startsWith("censor-")) {
-          d.x = currentShape.getAttribute("x");
-          d.y = currentShape.getAttribute("y");
-          d.w = currentShape.getAttribute("width");
-          d.h = currentShape.getAttribute("height");
-          if (d.w < 5 && d.h < 5) {
-            cleanupPreview();
-            return;
-          }
-        } else if (activeTool === "ellipse") {
-          d.cx = currentShape.getAttribute("cx");
-          d.cy = currentShape.getAttribute("cy");
-          d.rx = currentShape.getAttribute("rx");
-          d.ry = currentShape.getAttribute("ry");
-          if (d.rx < 5 && d.ry < 5) {
-            cleanupPreview();
-            return;
-          }
-        } else if (activeTool === "line" || activeTool === "arrow") {
-          d.type = activeTool;
-          const pts = pathData.split(" ");
-          d.x1 = pts[1];
-          d.y1 = pts[2];
-          d.x2 = pts[4];
-          d.y2 = pts[5];
-          if (d.x1 === d.x2 && d.y1 === d.y2) {
-            cleanupPreview();
-            return;
-          }
-        }
-        if (activeScrollContainer && d.scrollSelector) {
-          promoteDrawingIfCrossesContainer(d, activeScrollContainer);
-        }
-        cleanupPreview();
-        saveDrawingSnapshot();
-        drawings.push(d);
-        saveDrawings();
-        renderDrawings();
-      }, { signal: lifecycleSignal });
     }
     let pageNotesHidden = false;
     function ensureHighlightHideStyle() {
@@ -18617,17 +20064,20 @@ ${clipMd}` : clipMd;
     const {
       toggleInlineToken,
       clearSelectionInEditor,
-      moveTableRowTo,
-      moveTableColTo,
+      moveTableRowTo: moveTableRowTo2,
+      moveTableColTo: moveTableColTo2,
       closeRichContextMenu,
       openTableHandleMenu,
-      openRichContextMenu
+      openRichContextMenu,
+      setLineBlockType
     } = createContextMenuModule({
       state,
       clipFromClipboardToActiveNote: (...a) => clipFromClipboardToActiveNote(...a),
       closeDropdowns,
       compressImageBlob: (...a) => compressImageBlob(...a),
       getShadowSelection: getShadowSelection2,
+      insertPlainTextIntoControl,
+      readRawClipboardPayload: (...a) => readRawClipboardPayload(...a),
       showToast: showToast2
     });
     const {
@@ -18682,13 +20132,14 @@ ${clipMd}` : clipMd;
       handleTimestampLinkClick,
       insertPlainTextIntoControl,
       isSameVideoPageUrl,
-      moveTableColTo,
-      moveTableRowTo,
+      moveTableColTo: moveTableColTo2,
+      moveTableRowTo: moveTableRowTo2,
       openRichContextMenu,
       openTableHandleMenu,
       readRawClipboardPayload,
       resize,
       saveNote,
+      setLineBlockType,
       showToast: showToast2,
       toggleInlineToken,
       updateSidebarList

@@ -136,30 +136,26 @@ function scheduleOffscreenClose(delayMs = 3000) {
   }, delayMs);
 }
 
-async function readClipboardViaOffscreen(timeoutMs = 800) {
+async function callOffscreenClipboard(payload, timeoutMs = 800) {
   if (offscreenCloseTimer) { clearTimeout(offscreenCloseTimer); offscreenCloseTimer = null; }
-  const ready = await ensureOffscreenDocument();
-  if (!ready) return null;
+  if (!(await ensureOffscreenDocument())) return null;
   offscreenReadInFlight++;
   try {
-    const reply = await Promise.race([
-      chrome.runtime.sendMessage({ target: 'offscreen', action: 'READ_CLIPBOARD' }),
+    return await Promise.race([
+      chrome.runtime.sendMessage({ target: 'offscreen', ...payload }),
       new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs)),
     ]);
-    if (reply && (reply.plain || reply.html || reply.imageDataUrl)) {
-      return {
-        plain: reply.plain || '',
-        html: reply.html || '',
-        imageDataUrl: reply.imageDataUrl || '',
-      };
-    }
-    return null;
-  } catch (_) {
-    return null;
-  } finally {
+  } catch (_) { return null; } finally {
     offscreenReadInFlight = Math.max(0, offscreenReadInFlight - 1);
     if (offscreenReadInFlight === 0) scheduleOffscreenClose();
   }
+}
+
+async function readClipboardViaOffscreen(timeoutMs = 800) {
+  const reply = await callOffscreenClipboard({ action: 'READ_CLIPBOARD' }, timeoutMs);
+  return (reply && (reply.plain || reply.html || reply.imageDataUrl))
+    ? { plain: reply.plain || '', html: reply.html || '', imageDataUrl: reply.imageDataUrl || '' }
+    : null;
 }
 
 async function sendToTabWithFallback(tabId, msg) {
@@ -424,9 +420,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'READ_CLIPBOARD_OFFSCREEN') {
-    readClipboardViaOffscreen()
-      .then((res) => sendResponse(res || { plain: '', html: '', imageDataUrl: '' }))
-      .catch(() => sendResponse({ plain: '', html: '', imageDataUrl: '' }));
+    readClipboardViaOffscreen().then((res) => sendResponse(res || { plain: '', html: '', imageDataUrl: '' })).catch(() => sendResponse({ plain: '', html: '', imageDataUrl: '' }));
+    return true;
+  }
+  if (msg.action === 'WRITE_CLIPBOARD_OFFSCREEN') {
+    callOffscreenClipboard({ action: 'WRITE_CLIPBOARD', text: msg.text || '', html: msg.html || '' })
+      .then((res) => sendResponse({ ok: !!res?.ok })).catch(() => sendResponse({ ok: false }));
     return true;
   }
 

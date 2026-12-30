@@ -2,7 +2,8 @@
 
 import {
   isTableSeparatorLine,
-  decodeHtmlEntitiesSafe,
+  hasGfmTableBlock,
+  cleanGfmTableLines,
   matchFenceOpen,
   isFenceClose,
 } from './table-core.mjs';
@@ -330,21 +331,8 @@ function normalizeProseSegment(rawText, parseHtmlTable) {
   // Restore protected inline code & math spans
   text = text.replace(/\uE000WN_CODE_(\d+)\uE001/g, (_, i) => placeholders[Number(i)] || '');
 
-  // Clean table blocks: remove stray blank line before separator, normalize fullwidth pipes & decode HTML entities
-  const rawLines = text.split('\n');
-  const cleanedLines = [];
-  for (let i = 0; i < rawLines.length; i++) {
-    const cur = rawLines[i];
-    if (cur.trim() === '' && cleanedLines.length > 0 && cleanedLines[cleanedLines.length - 1].includes('|') && i + 1 < rawLines.length && isTableSeparatorLine(rawLines[i + 1])) {
-      continue;
-    }
-    if (/^\s*[|｜].*[|｜]\s*$/.test(cur)) {
-      const normalizedPipeLine = cur.replace(/｜/g, '|');
-      cleanedLines.push(isTableSeparatorLine(normalizedPipeLine) ? normalizedPipeLine : decodeHtmlEntitiesSafe(normalizedPipeLine));
-    } else {
-      cleanedLines.push(cur);
-    }
-  }
+  // Clean table blocks: remove stray blank lines around separator, normalize fullwidth pipes/dashes & decode entities
+  const cleanedLines = cleanGfmTableLines(text.split('\n'));
   return cleanedLines.join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
@@ -370,9 +358,9 @@ export function normalizeAiMarkdown(raw, options = {}) {
           }
         }
         const lines = trimmed.split('\n').map((l) => l.trim()).filter(Boolean);
-        if (lines.length >= 2 && lines[0].includes('|') && isTableSeparatorLine(lines[1]) &&
-            lines.every((l) => l.includes('|') || isTableSeparatorLine(l))) {
-          outParts.push({ type: 'text', content: lines.join('\n') });
+        if (lines.length >= 2 && /[|｜]/.test(lines[0]) && isTableSeparatorLine(lines[1]) &&
+            lines.every((l) => /[|｜]/.test(l) || isTableSeparatorLine(l))) {
+          outParts.push({ type: 'text', content: cleanGfmTableLines(lines).join('\n') });
           continue;
         }
       }
@@ -417,7 +405,7 @@ export function looksLikeRawMarkdownSource(rawText) {
   if (/(?:^|\n)#{1,6} \S/.test(rawText)) return true;
   if (/(?:^|\n)```/.test(rawText)) return true;
   if (/\*\*[^*\n]+\*\*/.test(rawText)) return true;
-  if (/(?:^|\n)\|.+\|\n\|?\s*:?-{2,}/.test(rawText)) return true;
+  if (hasGfmTableBlock(rawText)) return true;
   return false;
 }
 

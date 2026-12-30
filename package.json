@@ -1,6 +1,6 @@
 {
   "name": "webnote-richtext",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "license": "CC-BY-NC-4.0",
   "description": "WebNote Chrome/Edge Extension with automated regression tests and esbuild modular bundle",

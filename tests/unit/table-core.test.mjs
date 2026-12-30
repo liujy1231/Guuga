@@ -13,6 +13,8 @@ import {
   alignToSep,
   parseTsvMatrix,
   convertTsvToGfmTable,
+  hasGfmTableBlock,
+  cleanGfmTableLines,
 } from '../../src/shared/table-core.mjs';
 
 test('decodeHtmlEntitiesSafe decodes named, decimal, and hex entities safely', () => {
@@ -82,4 +84,45 @@ test('convertTsvToGfmTable rejects code fences, single-row text, and oversized t
     cols: WN_TABLE_MAX_COLS + 1,
   });
   assert.equal(isTableOversized(WN_TABLE_MAX_ROWS, WN_TABLE_MAX_COLS), false);
+});
+
+test('BUG-032: isTableSeparatorLine, hasGfmTableBlock, cleanGfmTableLines, BOM stripping, and 5x4 TSV', () => {
+  assert.equal(isTableSeparatorLine('| - | - |'), true);
+  assert.equal(isTableSeparatorLine('- | -'), true);
+  assert.equal(isTableSeparatorLine('| :- | :-: | -: |'), true);
+  assert.equal(isTableSeparatorLine('| — | – |'), true);
+  assert.equal(isTableSeparatorLine('--- ｜ ---'), true);
+  assert.equal(isTableSeparatorLine('| - |'), false);
+  assert.equal(isTableSeparatorLine('| --- |'), true);
+
+  assert.equal(escapeTableCellMd('\uFEFFSteam 预购'), 'Steam 预购');
+
+  assert.equal(hasGfmTableBlock('方式 | 风险\n- | -\n预购 | 延期'), true);
+  assert.equal(hasGfmTableBlock('方式 ｜ 风险\n--- ｜ ---\n预购 ｜ 延期'), true);
+  assert.equal(hasGfmTableBlock('```md\n方式 | 风险\n- | -\n```'), false);
+  assert.equal(hasGfmTableBlock('a | b\nplain text'), false);
+
+  assert.deepEqual(
+    cleanGfmTableLines(['方式 ｜ 风险', '', '— ｜ –', '', '预购 ｜ A &amp; B']),
+    ['方式 | 风险', '-- | --', '预购 | A & B'],
+  );
+
+  const userTsv = [
+    '方式\t玩家付款时得到什么\t你们得到什么\t主要风险',
+    'Steam 预购\t未来才能玩的完整游戏\t提前获得销售收入\t游戏延期、承诺无法兑现、信任受损',
+    'Steam Early Access\t当下就能玩的未完成游戏\t销售收入、持续反馈\t玩家对不完整产品不满意、差评影响后续销售',
+    '众筹\t对项目的支持，通常承诺未来交付奖励\t达到目标后获得开发资金\t融资失败、交付压力、奖励履约',
+    'Steam Coming Soon + Demo\t免费试玩，不需要购买\t愿望单、曝光、玩家反馈\t无法直接获得开发资金',
+  ].join('\n');
+  assert.equal(
+    convertTsvToGfmTable(userTsv),
+    [
+      '| 方式 | 玩家付款时得到什么 | 你们得到什么 | 主要风险 |',
+      '| :--- | :--- | :--- | :--- |',
+      '| Steam 预购 | 未来才能玩的完整游戏 | 提前获得销售收入 | 游戏延期、承诺无法兑现、信任受损 |',
+      '| Steam Early Access | 当下就能玩的未完成游戏 | 销售收入、持续反馈 | 玩家对不完整产品不满意、差评影响后续销售 |',
+      '| 众筹 | 对项目的支持，通常承诺未来交付奖励 | 达到目标后获得开发资金 | 融资失败、交付压力、奖励履约 |',
+      '| Steam Coming Soon + Demo | 免费试玩，不需要购买 | 愿望单、曝光、玩家反馈 | 无法直接获得开发资金 |',
+    ].join('\n'),
+  );
 });

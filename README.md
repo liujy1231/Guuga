@@ -2,9 +2,9 @@
 
 简体中文 | [English](README.en.md)
 
-**v1.0.0 · Chrome / Edge（Manifest V3）· 100% 本地存储**
+**v1.0.1 · Chrome / Edge（Manifest V3）· 100% 本地存储**
 
-**下载链接**：https://github.com/liujy1231/Guuga/releases/tag/v1.0.0
+**下载链接**：https://github.com/liujy1231/Guuga/releases/tag/v1.0.1
 
 在任意网页上记便签、摘公式、截视频画面、画重点，并同步至 Obsidian 笔记库。
 **没有账号，没有云端，没有追踪**——所有数据始终留在你的设备上。
@@ -46,7 +46,7 @@
 
 ### 本地安装（Chrome / Microsoft Edge）
 
-1. 下载 [最新 Release 压缩包 `Guuga-v1.0.0.zip`](https://github.com/liujy1231/Guuga/releases/latest) 并解压到固定文件夹（仅包含运行必需文件，开箱即用）；也可以直接克隆本仓库（已包含预构建产物 `content.js` 与 `assets/wn-core.js`，无需自行编译即可加载）。
+1. 下载 [最新 Release 压缩包 `Guuga-v1.0.1.zip`](https://github.com/liujy1231/Guuga/releases/latest) 并解压到固定文件夹（仅包含运行必需文件，开箱即用）；也可以直接克隆本仓库（已包含预构建产物 `content.js` 与 `assets/wn-core.js`，无需自行编译即可加载）。
 2. 打开浏览器扩展管理页：Chrome 访问 `chrome://extensions/`，Edge 访问 `edge://extensions/`。
 3. 开启右上角 **开发者模式**，点击 **加载已解压的扩展程序**，选择包含 `manifest.json` 的文件夹。
 
@@ -60,7 +60,7 @@
 
 ## 快速上手
 
-1. **下载与加载**：从 [Releases](https://github.com/liujy1231/Guuga/releases/latest) 下载 `Guuga-v1.0.0.zip` 并解压到固定目录；打开 `chrome://extensions/`（或 `edge://extensions/`），开启右上角 **开发者模式** → 点击 **加载已解压的扩展程序**，选中包含 `manifest.json` 的文件夹。
+1. **下载与加载**：从 [Releases](https://github.com/liujy1231/Guuga/releases/latest) 下载 `Guuga-v1.0.1.zip` 并解压到固定目录；打开 `chrome://extensions/`（或 `edge://extensions/`），开启右上角 **开发者模式** → 点击 **加载已解压的扩展程序**，选中包含 `manifest.json` 的文件夹。
 2. **完成新手引导**：打开任意网页并点击浏览器右上角的 Guuga 图标，会自动开启 **10 步互动引导**（随时可在管理中心重播）。
 3. **新建便签**：轻点 `+` 新建当页便签，**长按 `+`** 创建跨网页常驻的全局便签；也可以直接按 `Alt + Shift + Q` 在鼠标处呼出无上栏专注便签。
 4. **摘录、截帧与标注**：划选网页文字、公式或图片后按 `Alt + Shift + E` 一键摘录；播放视频时按 `Alt + Shift + S` 自动暂停截帧并附带可点击回跳的时间码；展开右侧悬浮球即可高亮、涂鸦标注与打开侧边栏。

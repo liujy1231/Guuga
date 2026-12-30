@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-**v1.0.0 · Chrome / Edge (Manifest V3) · 100% Local**
+**v1.0.1 · Chrome / Edge (Manifest V3) · 100% Local**
 
 Sticky notes, clean math clipping, video frame capture, annotations, and Obsidian sync on any web page.
 **No account, no cloud, no tracking**—everything stays on your device.
@@ -44,7 +44,7 @@ Sticky notes, clean math clipping, video frame capture, annotations, and Obsidia
 
 ### Load locally (Chrome / Microsoft Edge)
 
-1. Download the [latest Release (`Guuga-v1.0.0.zip`)](https://github.com/liujy1231/Guuga/releases/latest) and extract it to a permanent folder (runtime files only, ready to load), or clone this repository directly (pre-built `content.js` and `assets/wn-core.js` are included, so no build step is required).
+1. Download the [latest Release (`Guuga-v1.0.1.zip`)](https://github.com/liujy1231/Guuga/releases/latest) and extract it to a permanent folder (runtime files only, ready to load), or clone this repository directly (pre-built `content.js` and `assets/wn-core.js` are included, so no build step is required).
 2. Open your browser's extensions page: `chrome://extensions/` in Chrome, or `edge://extensions/` in Edge.
 3. Turn on **Developer mode**, click **Load unpacked**, and select the folder containing `manifest.json`.
 
@@ -58,7 +58,7 @@ Sticky notes, clean math clipping, video frame capture, annotations, and Obsidia
 
 ## Getting Started
 
-1. **Download & load**: download `Guuga-v1.0.0.zip` from [Releases](https://github.com/liujy1231/Guuga/releases/latest) and unzip it to a permanent folder. Open `chrome://extensions/` (or `edge://extensions/`), enable **Developer mode**, click **Load unpacked**, and select the folder containing `manifest.json`.
+1. **Download & load**: download `Guuga-v1.0.1.zip` from [Releases](https://github.com/liujy1231/Guuga/releases/latest) and unzip it to a permanent folder. Open `chrome://extensions/` (or `edge://extensions/`), enable **Developer mode**, click **Load unpacked**, and select the folder containing `manifest.json`.
 2. **Follow the tour**: open any web page and click the Guuga icon in the toolbar to launch the **10-step interactive guided tour** (replayable anytime from the dashboard).
 3. **Create a note**: tap `+` for a page note, or **press and hold `+`** for a global note that follows you across tabs. You can also press `Alt + Shift + Q` to open a borderless focus note at the cursor.
 4. **Clip, snapshot & annotate**: select text, formulas, or images and press `Alt + Shift + E` to smart-clip them; press `Alt + Shift + S` while watching a video to pause, capture a frame, and attach a clickable timestamp; open the floating orb to highlight, draw, or browse the sidebar.
